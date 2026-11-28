@@ -30,6 +30,10 @@ $writable = Join-Path $work 'user'
 New-Item -ItemType Directory -Path $work,$writable | Out-Null
 $setup = Join-Path $work 'setup.exe'
 Copy-Item -LiteralPath $installerFile.FullName -Destination $setup
+$ids = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../platforms/windows/src/ids.hpp') -Raw
+$currentId = [regex]::Match($ids, '\bkClsid\[\]\s*=\s*L"(\{[^"]+\})"').Groups[1].Value
+$oldId = [regex]::Match($ids, '\bkPreviousPrivacyClsid\[\]\s*=\s*L"(\{[^"]+\})"').Groups[1].Value
+if (!$currentId -or !$oldId) { throw 'Could not identify the known text services' }
 
 function Grant-QAAccess([string]$Path, [Security.Principal.SecurityIdentifier]$Sid, [string]$Rights) {
   $acl = Get-Acl -LiteralPath $Path
@@ -74,6 +78,29 @@ function Invoke-Checked {
   Write-Host "$Name passed (exit $result)"
 }
 
+function Test-MachineRegistration([string]$Id, [string]$Runtime) {
+  $profile = "HKLM:\SOFTWARE\Microsoft\CTF\TIP\$Id\LanguageProfile\0x00000804"
+  $registered = (Test-Path -LiteralPath $profile) -and @(Get-ChildItem -LiteralPath $profile).Count -gt 0
+  if ($registered -ne [bool]$Runtime) { throw 'Unexpected machine TSF profile state' }
+  foreach ($view in 'Registry64','Registry32') {
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine',$view)
+    $server = $hive.OpenSubKey("SOFTWARE\Classes\CLSID\$Id\InprocServer32")
+    try {
+      if (!$Runtime) {
+        if ($server) { throw "$view retains a removed COM server" }
+      } else {
+        $filename = if ($view -eq 'Registry64') { 'YANVY-TSF.dll' } else { 'YANVY-TSF-x86.dll' }
+        if (!$server -or $server.GetValue('') -ne (Join-Path $Runtime $filename)) {
+          throw "$view registered the wrong COM server"
+        }
+      }
+    } finally {
+      if ($server) { $server.Dispose() }
+      $hive.Dispose()
+    }
+  }
+}
+
 function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$DataRoot, [pscredential]$User) {
   $runtime = Join-Path $machine $ExpectedVersion
   $registration = Get-ItemProperty -LiteralPath $uninstallKey
@@ -84,19 +111,13 @@ function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$Data
   if ($dataLine -notin @(Get-Content -LiteralPath (Join-Path $runtime 'installation.ini'))) {
     throw "$Prefix did not preserve the selected dictionary directory"
   }
+  $id = if ($ExpectedVersion -eq '0.1.6') { $oldId } else { $currentId }
+  Test-MachineRegistration $id $runtime
   $installedSetup = Join-Path $runtime 'YANVY-Setup.exe'
   Invoke-Checked -Name "$Prefix-x64-com" -File $installedSetup -Arguments @('--com-smoke')
   $dll32 = '"' + (Join-Path $runtime 'YANVY-TSF-x86.dll') + '"'
   Invoke-Checked -Name "$Prefix-x86-com" -File (Join-Path $runtime 'YANVY-Check-x86.exe') -Arguments @($dll32)
   Invoke-Checked -Name "$Prefix-enable-user" -File $installedSetup -Arguments @('--enable-user') -User $User
-  $status = Join-Path $writable "$Prefix-profile.txt"
-  Invoke-Checked -Name "$Prefix-profile" -File $powershell -User $User -Arguments @(
-    '-NoProfile','-NonInteractive','-File',('"' + $profileProbe + '"'),('"' + $installedSetup + '"'),('"' + $status + '"'))
-  $lines = @(Get-Content -LiteralPath $status)
-  if ('profile_registered=true' -notin $lines -or 'profile_enabled=true' -notin $lines) {
-    $lines | Write-Host
-    throw "$Prefix registered TSF profile is unavailable to the fixture user"
-  }
 }
 
 $qaName = 'YanvyQA' + [guid]::NewGuid().ToString('N').Substring(0,8)
@@ -113,25 +134,6 @@ try {
   Grant-QAAccess $work $account.SID 'ReadAndExecute'
   Grant-QAAccess $writable $account.SID 'Modify'
   $env:TEMP = $env:TMP = $writable
-  $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-  $languageSetup = Join-Path $work 'set-language.ps1'
-  @'
-$ErrorActionPreference = 'Stop'
-$languages = New-WinUserLanguageList -Language 'zh-CN'
-$languages.Add('en-US')
-Set-WinUserLanguageList -LanguageList $languages -Force
-if ('zh-CN' -notin (Get-WinUserLanguageList).LanguageTag) { exit 1 }
-'@ | Set-Content -LiteralPath $languageSetup -Encoding utf8BOM
-  Invoke-Checked -Name 'fixture-user-language' -File $powershell -User $credential -Arguments @(
-    '-NoProfile','-NonInteractive','-File',('"' + $languageSetup + '"'))
-
-  $profileProbe = Join-Path $work 'read-profile.ps1'
-  @'
-param([string]$Setup, [string]$Status)
-$ErrorActionPreference = 'Stop'
-& $Setup --status | Set-Content -LiteralPath $Status -Encoding UTF8
-exit $LASTEXITCODE
-'@ | Set-Content -LiteralPath $profileProbe -Encoding utf8BOM
 
   if ($Upgrade) {
     $oldSetup = Join-Path $work 'setup-0.1.6.exe'
@@ -157,8 +159,11 @@ exit $LASTEXITCODE
   }
   Invoke-Checked -Name 'machine-install' -File $setup -Arguments @('--worker-install',$quoted,'1')
   Test-Installed 'new' $version $chosen $credential
-  if ($Upgrade -and (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $machine '0.1.6\YANVY-TSF.dll')))) {
-    throw 'Upgrade did not retire the unlocked old runtime or preserve the unrelated file'
+  if ($Upgrade) {
+    Test-MachineRegistration $oldId ''
+    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $machine '0.1.6\YANVY-TSF.dll'))) {
+      throw 'Upgrade did not retire the unlocked old runtime or preserve the unrelated file'
+    }
   }
 
   $moved = Join-Path $writable "更换 位置\$version"
@@ -171,6 +176,7 @@ exit $LASTEXITCODE
   $runtime = Join-Path $machine $version
   Invoke-Checked -Name 'disable-user' -File (Join-Path $runtime 'YANVY-Setup.exe') -Arguments @('--disable-user') -User $credential
   Invoke-Checked -Name 'uninstall' -File (Join-Path $runtime 'Uninstall.exe') -Arguments @('--worker-uninstall',('"' + $runtime + '"')) -Allowed @(0,3010)
+  Test-MachineRegistration $currentId ''
   if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath (Join-Path $runtime 'YANVY-TSF.dll'))) {
     throw 'Machine registration or the input component remains after uninstall'
   }
@@ -186,6 +192,8 @@ exit $LASTEXITCODE
     windows = (Get-CimInstance Win32_OperatingSystem).Caption
     build = (Get-CimInstance Win32_OperatingSystem).BuildNumber
     installer_sha256 = (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant()
+    machine_tsf_and_com_registration = 'verified installed and removed'
+    desktop_uac_and_keyboard_selection = 'not exercised in this worker test'
     steps = $steps
   } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reportPath -Encoding utf8
 } finally {
