@@ -224,8 +224,20 @@ Section "言舟 Windows 输入法"
   ; Data has been prepared or verified by the original, unelevated user. Only this
   ; pointer is stored here; the administrator worker never writes that path.
   ClearErrors
+  ; The Windows INI API otherwise creates an ANSI file, which loses path
+  ; characters outside the system code page even in a Unicode installer.
+  IfFileExists "$INSTDIR\installation.ini" write_data_path
+    FileOpen $1 "$INSTDIR\installation.ini" w
+    IfErrors rollback
+    FileWriteUTF16LE /BOM $1 "[paths]$\r$\n"
+    FileClose $1
+    IfErrors rollback
+  write_data_path:
   WriteINIStr "$INSTDIR\installation.ini" "paths" "data_root" "$DataDir"
   IfErrors rollback
+  ReadINIStr $1 "$INSTDIR\installation.ini" "paths" "data_root"
+  StrCmpS $1 $DataDir +2
+    Goto rollback
   ReadEnvStr $0 "YANVY_SETUP_SCHEMA"
   ; A missing optional schema is not a file-write failure.
   ClearErrors

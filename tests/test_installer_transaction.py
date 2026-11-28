@@ -29,6 +29,9 @@ def main():
     assert base.is_relative_to(a.temp_dir.resolve()) and not base.exists()
     base.mkdir(parents=True)
     ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
+    read_ini=ctypes.windll.kernel32.GetPrivateProfileStringW
+    read_ini.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_uint32,ctypes.c_wchar_p]
+    read_ini.restype=ctypes.c_uint32
     scenarios=('x86-check-failure','check-failure','check-crash','registration-failure','rollback-failure',
                'rollback-unregister-failure','legacy-registration-failure','legacy-rollback-failure',
                'success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
@@ -78,7 +81,7 @@ def main():
         if repairing:
             (stage/'YANVY-TSF.dll').write_bytes(b'synthetic locked COM target; never loaded')
             for path in stage.iterdir():shutil.copy2(path,new/path.name)
-            (new/'installation.ini').write_text('[paths]\ndata_root='+str(root/'previous data')+'\n[unknown]\nkeep=old-data-pointer\n')
+            (new/'installation.ini').write_text('[paths]\ndata_root='+str(root/'previous data')+'\n[unknown]\nkeep=old-data-pointer\n',encoding='utf-16')
             (new/'settings.ini').write_text('[display]\nfont_size=23\ntheme=2\nunknown=preserve\n[input]\nschema=0\n')
             (new/'keep.txt').write_text('unknown same-version file must survive')
             if scenario!='repair-missing-uninstaller':(new/'Uninstall-core.exe').write_bytes(b'old generated uninstall bytes; never execute')
@@ -107,10 +110,11 @@ def main():
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,key_path,0,winreg.KEY_WRITE|winreg.KEY_WOW64_64KEY) as key:
                 winreg.SetValueEx(key,'InstallLocation',0,winreg.REG_SZ,str(new if repairing else old));winreg.SetValueEx(key,'DisplayVersion',0,winreg.REG_SZ,'0.1.0-rc.1' if repairing else 'fixture-old')
         env=dict(os.environ,YANVY_SETUP_TEMP_READY='1',YANVY_PREVIOUS_CAN_CLEAN='1',TEMP=str(a.temp_dir.resolve()),TMP=str(a.temp_dir.resolve()))
+        env['YANVY_DATA_LOCATION']=str(root/('词库 📝' if scenario=='unicode-success' else 'new data'))
         env['YANVY_REPAIR_VERIFIED']='1' if repairing and scenario!='repair-without-verification' else '0'
         if repairing:
             env['YANVY_SETUP_SCHEMA']='1'
-            env['YANVY_DATA_LOCATION']=str(root/('new data' if scenario=='repair-relocate' or scenario=='repair-metadata-failure' else 'previous data'))
+            env['YANVY_DATA_LOCATION']=str(root/('词库 📝' if scenario=='repair-relocate' else 'new data' if scenario=='repair-metadata-failure' else 'previous data'))
         elif scenario=='metadata-failure':
             env['YANVY_SETUP_SCHEMA']='1'
             env['YANVY_DATA_LOCATION']=str(root/'new data')
@@ -147,12 +151,9 @@ def main():
                         if name not in ('installation.ini','settings.ini','Uninstall-core.exe'):
                             assert (new/name).read_bytes()==content,name
                     data=ctypes.create_unicode_buffer(32768)
-                    read_ini=ctypes.windll.kernel32.GetPrivateProfileStringW
-                    read_ini.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_uint32,ctypes.c_wchar_p]
-                    read_ini.restype=ctypes.c_uint32
                     read_ini('paths','data_root','',data,len(data),str(new/'installation.ini'))
                     assert data.value==env['YANVY_DATA_LOCATION'],data.value
-                    assert 'keep=old-data-pointer' in (new/'installation.ini').read_text()
+                    assert 'keep=old-data-pointer' in (new/'installation.ini').read_text(encoding='utf-16')
                     assert 'unknown=preserve' in (new/'settings.ini').read_text()
                     assert (new/'Uninstall-core.exe').read_bytes()[:2]==b'MZ'
         elif scenario=='wrong-runtime-target':
@@ -183,6 +184,10 @@ def main():
         else:
             assert not old_trace and read_key('InstallLocation')==str(new)
             assert (new/'fixture-trace.txt').read_text()=='check\nregister\nretire\n'
+            if scenario=='unicode-success':
+                data=ctypes.create_unicode_buffer(32768)
+                read_ini('paths','data_root','',data,len(data),str(new/'installation.ini'))
+                assert data.value==env['YANVY_DATA_LOCATION'],data.value
             assert not (old/'YANVY-Setup.exe').exists() and not (old/'Uninstall.exe').exists()
             assert (old/'keep.txt').read_text()=='unrelated old file must survive'
             # Preferences migrate in the normal-user UI, never in this admin

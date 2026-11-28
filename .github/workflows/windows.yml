@@ -150,3 +150,64 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/test_legacy_bridge_conflict.py --root build/windows/Release --temp-dir build/windows --client-x86 build/windows-x86/Release/YANVY-Broker-Architecture-Fixture.exe
           exit $LASTEXITCODE
+      - name: Package the release installer
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = New-Item -ItemType Directory -Path build/windows/release-delivery
+          $stage = Join-Path $dist.Parent.FullName 'release-stage'
+          python scripts/package_windows.py --build build/windows/Release --build-x86 build/windows-x86/Release --rime-sdk .deps/rime --stage $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          $machine = Join-Path $dist.Parent.FullName 'release-machine.exe'
+          $data = Join-Path $dist.Parent.FullName 'release-data.exe'
+          & $nsis /V2 /INPUTCHARSET UTF8 "/DSTAGE=$stage" "/DOUTPUT=$machine" platforms/windows/installer/yanvy.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $nsis /V2 /INPUTCHARSET UTF8 "/DSTAGE=$stage" "/DOUTPUT=$data" "/DCLEANUP=$stage-data-uninstall.nsh" "/DSOURCE_COMMIT=$env:GITHUB_SHA" platforms/windows/installer/user_data.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S platforms/windows -B build/windows "-DNSIS_PAYLOAD=$($machine.Replace('\','/'))" "-DNSIS_DATA_PAYLOAD=$($data.Replace('\','/'))" "-DYANVY_PACKAGE_MANIFEST=$($stage.Replace('\','/'))-package-manifest.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/windows --config Release --target YANVY-Installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
+          Copy-Item -LiteralPath build/windows/Release/YANVY-Installer.exe -Destination (Join-Path $dist.FullName "YANVY-$version-windows-x64-setup.exe")
+          Copy-Item -LiteralPath (Join-Path $stage 'BUILD-INFO.json') -Destination $dist.FullName
+      - name: Upload release installer for machine acceptance
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-installer
+          path: build/windows/release-delivery/
+          if-no-files-found: error
+  installed-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+    needs: windows-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-installer
+          path: build/release-delivery
+      - name: Exercise the packaged machine and user installer phases
+        shell: pwsh
+        env:
+          YANVY_TEST_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = @(Get-ChildItem -LiteralPath build/release-delivery -File -Filter '*-setup.exe')
+          if ($package.Count -ne 1) { throw 'Expected exactly one release installer' }
+          ./tests/test_installed_release.ps1 -Installer $package[0].FullName -Report build/windows-install-verification.json -Upgrade:($env:YANVY_TEST_SCENARIO -eq 'upgrade')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-verification-${{ matrix.scenario }}
+          path: build/windows-install-verification.json
+          if-no-files-found: error
