@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "ime_core.hpp"
 #include "runtime_profile.hpp"
+#include "personalized_engine.hpp"
 #include "version.hpp"
 #include <algorithm>
 #include <array>
@@ -73,7 +74,7 @@ struct LegacyBridge {
 };
 struct LegacyBridges {
   HANDLE stop;
-  std::array<LegacyBridge,6> items{};
+  std::array<LegacyBridge,7> items{};
   bool Start(SECURITY_ATTRIBUTES* security) {
     for (size_t i=0;i<items.size();++i) {
       items[i].version=unsigned(i+2);items[i].stop=stop;items[i].security=security;
@@ -120,7 +121,8 @@ int Serve(const std::filesystem::path& test_profile = {}) {
     if(wait!=WAIT_OBJECT_0&&wait!=WAIT_ABANDONED){CloseHandle(profile_lock);throw std::runtime_error("Cannot lock user profile.");}
     struct LockGuard{HANDLE handle;~LockGuard(){if(handle){ReleaseMutex(handle);CloseHandle(handle);}}} guard{profile_lock};
     yanvy::PrepareUserProfile(data_root,profile);
-    ime::Engine engine((data_root / L"data").u8string(), profile.u8string());
+    ime::Engine rime((data_root / L"data").u8string(), profile.u8string());
+    yanvy::PersonalizedEngine engine(rime,test_profile.empty()?user:test_profile.parent_path());
     ReleaseMutex(profile_lock);CloseHandle(profile_lock);guard.handle=nullptr;
     // Windows owns the input indicator and the TSF Chinese/English button.
     // The engine must not create a second, independent notification icon.
@@ -167,7 +169,7 @@ int Serve(const std::filesystem::path& test_profile = {}) {
               r = Pack(owns ? engine.Clear() : ime::Snapshot{});
             } else if (owns && q.op == yanvy::Op::State) {
               r = Pack(engine.State());
-            } else if (owns && q.op == yanvy::Op::Key && q.key <= 0xffff && !(q.modifiers & ~0x400000ffu)) {
+            } else if (owns && q.op == yanvy::Op::Key && q.key <= 0xffff && !(q.modifiers & ~(0x400000ffu|yanvy::kLearningAllowed))) {
               auto state = engine.Key(int(q.key), int(q.modifiers));
               if (state.input.size() > 1023 || state.preedit.size() > 2047 || state.commit.size() > 8191) engine.Clear();
               else r = Pack(state);

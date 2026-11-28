@@ -7,6 +7,8 @@ __pycache__/
 *.pyc
 *.userdb/
 *.userdb.*
+local-learning/
+phrases-v1.dat
 *.log
 *.dmp
 *.pfx

@@ -215,7 +215,7 @@ HRESULT RetireLegacy(bool machine) {
   HRESULT result = S_OK;
   // rc.2/rc.3 use v2 and are covered by the current broker's legacy bridge.
   // Leaving their event out lets their engine survive upgrades indefinitely.
-  for (const auto version : {L"v2", L"v3", L"v4", L"v5", L"v6", L"v7"}) {
+  for (const auto version : {L"v2", L"v3", L"v4", L"v5", L"v6", L"v7", L"v8"}) {
     const auto name = std::wstring(L"Local\\Stop-YANVY-") + version + L"-" + sid + L"-" + std::to_wstring(session);
     HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str());
     if (event) { if (!SetEvent(event)) result = HRESULT_FROM_WIN32(GetLastError()); CloseHandle(event); }

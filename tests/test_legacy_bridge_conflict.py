@@ -36,11 +36,14 @@ def main():
     assert held!=w.HANDLE(-1).value,c.get_last_error()
     root=a.root.resolve();profile=a.temp_dir.resolve()/('yanvy-conflict-'+namespace)
     fixture=root/'YANVY-Broker-Fixture.exe'
-    process=subprocess.Popen([str(fixture),'--serve-test',str(profile),namespace])
+    # Rime uses a temp directory during deployment. Keep synthetic artifacts
+    # with this test even when the host has inherited an invalid TEMP path.
+    environment=dict(os.environ,TEMP=str(a.temp_dir.resolve()),TMP=str(a.temp_dir.resolve()))
+    process=subprocess.Popen([str(fixture),'--serve-test',str(profile),namespace],env=environment,creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline=time.monotonic()+30
-        while not k.WaitNamedPipeW(base.format(8),100):
-            if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError('Fixture broker failed to start')
+        while not k.WaitNamedPipeW(base.format(9),100):
+            if process.poll() is not None or time.monotonic()>deadline:raise RuntimeError(f'Fixture broker failed to start (exit={process.poll()})')
             time.sleep(.05)
         duplicate=k.CreateNamedPipeW(base.format(4),0x00080003,0x0000000c,1,64,64,500,None)
         assert duplicate==w.HANDLE(-1).value,'Existing legacy pipe was unexpectedly replaced'

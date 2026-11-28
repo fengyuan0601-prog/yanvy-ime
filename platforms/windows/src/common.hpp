@@ -148,7 +148,7 @@ inline std::wstring ObjectNameForVersion(const wchar_t* prefix, unsigned version
 #endif
   return name;
 }
-inline std::wstring ObjectName(const wchar_t* prefix) { return ObjectNameForVersion(prefix,8); }
+inline std::wstring ObjectName(const wchar_t* prefix) { return ObjectNameForVersion(prefix,9); }
 inline std::wstring PipeName() { return ObjectName(L"\\\\.\\pipe\\"); }
 // Bound both the connection and each IO operation. A failed engine never
 // leaves a host application waiting indefinitely for a keyboard response.

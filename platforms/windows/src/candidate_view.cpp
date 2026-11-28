@@ -77,7 +77,7 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
     if(selected||int(i)==hover)Rounded(dc,row,D(7),selected?p.selection:p.hover,selected?p.selection:p.hover);
     RECT number{left+D(15),y+(RowHeight()-D(22))/2,left+D(37),y+(RowHeight()+D(22))/2};
     Rounded(dc,number,D(6),selected?p.accent:p.chip,selected?p.accent:p.chip);
-    auto index=std::to_wstring(i+1);
+    auto index=std::to_wstring((i+1)%10);
     Label(dc,index.c_str(),number,small_,selected?p.badge_text:p.muted,DT_CENTER);
     Label(dc,state_.candidates[i],{left+D(47),y,bounds.right-D(17),y+RowHeight()-D(2)},
           selected?strong_:primary_,selected?p.selection_text:p.text);

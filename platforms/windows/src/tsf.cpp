@@ -7,6 +7,7 @@
 #include "candidate.hpp"
 #include "caret_geometry.hpp"
 #include "edit_session.hpp"
+#include "learning_scope.hpp"
 #include "input_mode.hpp"
 #include "language_bar.hpp"
 #include "msctf_compat.hpp"
@@ -180,6 +181,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
       if (!EnsureFocus()) return S_OK;
       auto q = Request(yanvy::Op::Key);
       q.key = Translate(key, lp, q.modifiers);
+      if(GetPrivateProfileIntW(L"learning",L"enabled",0,(yanvy::PreferenceRoot(yanvy::ModuleDir(module))/L"settings.ini").c_str())==1&&
+          yanvy::CanLearnInContext(static_cast<ITfTextInputProcessorEx*>(this),context,client_))q.modifiers|=yanvy::kLearningAllowed;
       if (!q.key || !yanvy::Call(q,state)) { Cancel(); return S_OK; }
       if (!Apply(context,state)) { Cancel(); return S_OK; }
       // An unhandled key can still finish a composition. Apply that edit
@@ -538,10 +541,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     candidates_.Update(module,yanvy::ModuleDir(module),last_,schema_,ascii_,caret_,transient,[this](int index) {
       if (!context_ || !active_) return;
+      RefreshPreference();if(!active_)return;
       ComPtr<ITfContextView> view; HWND window=nullptr;
       if (FAILED(context_->GetActiveView(&view)) || FAILED(view->GetWnd(&window)) ||
           GetAncestor(window,GA_ROOT) != GetForegroundWindow()) { Cancel(); return; }
-      auto q = Request(yanvy::Op::Key); q.key = uint32_t('1'+index);
+      auto q = Request(yanvy::Op::Key); q.key = index==9?'0':uint32_t('1'+index);
+      if(GetPrivateProfileIntW(L"learning",L"enabled",0,(yanvy::PreferenceRoot(yanvy::ModuleDir(module))/L"settings.ini").c_str())==1&&
+          yanvy::CanLearnInContext(static_cast<ITfTextInputProcessorEx*>(this),context_.Get(),client_))q.modifiers|=yanvy::kLearningAllowed;
       yanvy::Response r;
       if (!yanvy::Call(q,r) || !Apply(context_.Get(),r)) Cancel();
     },[this]{Cancel();if(schema_){last_pinyin_schema_=schema_;schema_=0;}else schema_=last_pinyin_schema_;Show(true);});

@@ -51,6 +51,15 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python tests/test_core.py --binary build/windows/core/Release/ime-core.exe --report build/windows/core-results.json
+      - name: Opt-in local learning and encrypted storage
+        shell: pwsh
+        run: |
+          cmake --build build/windows --config Release --target YANVY-Learning-Fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/stage_data.py --shared-dir build/windows/learning-data --user-dir build/windows/learning-profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/windows/Release/YANVY-Learning-Fixture.exe (Join-Path (Resolve-Path build/windows).Path 'learning-user') (Resolve-Path build/windows/learning-data).Path (Resolve-Path build/windows/learning-profile).Path
+          exit $LASTEXITCODE
       - name: Native input-mode button and repair integrity
         shell: pwsh
         run: |

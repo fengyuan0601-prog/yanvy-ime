@@ -302,4 +302,19 @@ Snapshot Engine::Clear() {
 }
 
 const char* Engine::Version() const { return api_->get_version(); }
+std::vector<Engine::Candidate> Engine::CandidateSlice(size_t first,size_t count) {
+  std::vector<Candidate> result;
+  if(first>100000||count>1000)return result;
+  RimeCandidateListIterator it{};
+  if(api_->candidate_list_from_index(session_,&it,int(first))){
+    while(result.size()<count&&api_->candidate_list_next(&it))
+      if(it.candidate.text)result.push_back({size_t(it.index),it.candidate.text});
+    api_->candidate_list_end(&it);
+  }
+  return result;
+}
+Snapshot Engine::SelectCandidate(size_t index) {
+  bool handled=api_->select_candidate(session_,index);auto state=State();state.handled=handled;return state;
+}
+bool Engine::CaretAtEnd() const {const char* input=api_->get_input(session_);return input&&api_->get_caret_pos(session_)==std::char_traits<char>::length(input);}
 }  // namespace ime

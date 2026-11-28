@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Real engine + encrypted storage; synthetic data in an explicit isolated root.
+#include "personalized_engine.hpp"
+#include "learning_scope.hpp"
+#include <fstream>
+#include <iostream>
+#include <thread>
+
+namespace {
+int checks=0;
+void Check(bool ok,const char* label){if(!ok)throw std::runtime_error(label);++checks;std::cout<<"PASS "<<label<<"\n";}
+std::string Read(const std::filesystem::path& path){std::ifstream f(path,std::ios::binary);return {std::istreambuf_iterator<char>(f),{}};}
+void Enable(const std::filesystem::path& root,bool value){Check(WritePrivateProfileStringW(L"learning",L"enabled",value?L"1":L"0",(root/L"settings.ini").c_str()),"write isolated learning preference");}
+}
+int wmain(int argc,wchar_t** argv){
+  try{
+    if(argc==3&&std::wstring(argv[1])==L"--seed-ui"){
+      const std::filesystem::path root=argv[2];if(!root.is_absolute()||std::filesystem::exists(root))return 2;std::filesystem::create_directories(root);Enable(root,true);
+      yanvy::LocalLearning data(root);Check(data.Remember(1,"hytx",u8"收到，我会尽快处理。",true),"seed synthetic manual phrase");
+      for(int i=0;i<6;++i)Check(data.Remember(1,"nihao",u8"您好"),"seed synthetic selected phrase");
+      return 0;
+    }
+    if(argc!=4)return 2;
+    const std::filesystem::path root=argv[1],shared=argv[2],profile=argv[3];
+    if(!root.is_absolute()||std::filesystem::exists(root))return 2;
+    std::filesystem::create_directories(root);
+    yanvy::LocalLearning data(root);Check(!yanvy::LearningEnabled(root),"learning defaults off");
+    Check(!data.Remember(1,"nihao",u8"您好"),"automatic learning needs saved consent");
+    Check(!std::filesystem::exists(data.File()),"disabled learning creates no dictionary");
+    Enable(root,true);
+    Check(!data.Remember(1,"password1",u8"您好"),"reject digit-bearing automatic code");
+    Check(!data.Remember(1,"secret",u8"密码123456"),"reject numeric secrets");
+    Check(!data.Remember(1,"email",u8"联系test@example.com"),"reject mixed email content");
+    Check(!data.Remember(1,"x",u8"你"),"single automatic characters not retained");
+    Check(data.Remember(1,"nihao",u8"您好"),"remember confirmed phrase");
+    Check(data.Remember(1,"nihao",u8"您好"),"increment phrase frequency");
+    auto learned=data.Suggest(1,"nihao");Check(learned.size()==1&&learned[0].count==2,"deduplicate and count selections");
+    Check(data.Suggest(0,"nihao").empty(),"schemas do not share codes");
+    Check(Read(data.File()).find(u8"您好")==std::string::npos&&Read(data.File()).find("nihao")==std::string::npos,"no plaintext phrase or code on disk");
+    yanvy::LocalLearning reopened(root);Check(reopened.Suggest(1,"nihao")[0].count==2,"encrypted data survives restart");
+    Check(reopened.Remember(1,"hytx",u8"收到，我会尽快处理。",true),"manual sentence and short code");
+    Check(data.Suggest(1,"hytx").size()==1,"other instance sees atomic update");
+    std::thread a([&]{yanvy::LocalLearning writer(root);for(int i=0;i<8;++i)if(!writer.Remember(1,"ceshi",u8"测试用语"))std::terminate();});
+    std::thread b([&]{yanvy::LocalLearning writer(root);for(int i=0;i<8;++i)if(!writer.Remember(1,"ceshi",u8"测试用语"))std::terminate();});a.join();b.join();
+    Check(data.Suggest(1,"ceshi")[0].count==16,"concurrent writers keep every selection");
+    Check(data.Remove(data.Suggest(1,"ceshi")[0])&&data.Suggest(1,"ceshi").empty(),"remove one phrase without removing others");
+    for(auto scope:{IS_PASSWORD,IS_PRIVATE,IS_NUMERIC_PIN,IS_NUMERIC_PASSWORD,IS_LOGINNAME,IS_EMAIL_SMTPEMAILADDRESS,IS_TELEPHONE_FULLTELEPHONENUMBER})Check(!yanvy::LearnableScope(scope),"sensitive input scope excluded");
+    Check(yanvy::LearnableScope(IS_TEXT)&&yanvy::LearnableScope(IS_DEFAULT),"ordinary prose scopes allowed");
+    {
+      ime::Engine rime(shared.u8string(),profile.u8string());yanvy::PersonalizedEngine engine(rime,root);
+      auto type=[&](const std::string& keys,uint32_t flags=yanvy::kLearningAllowed){ime::Snapshot s;for(unsigned char c:keys)s=engine.Key(c,flags);return s;};
+      engine.SelectSchema("pinyin_simp");
+      auto s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"您好","learned phrase leads real pinyin candidates");
+      auto raw=rime.CandidateSlice(0,200);std::set<std::string> seen(s.candidates.begin(),s.candidates.end());
+      for(int i=0;i<30&&!s.last_page;++i){s=engine.Key(0xff56,yanvy::kLearningAllowed);seen.insert(s.candidates.begin(),s.candidates.end());}
+      bool preserved=true;for(const auto& e:raw)preserved=preserved&&seen.count(e.text);Check(preserved,"personal paging preserves all raw candidates");
+      engine.Clear();type("nihao");s=engine.Key('1',yanvy::kLearningAllowed);Check(s.commit==u8"您好"&&s.input.empty(),"numeric selection commits displayed personalized phrase");
+      Check(engine.State().commit.empty(),"state requests never repeat a commit");
+      engine.Clear();type("nihao");Check(data.Remember(1,"nihao",u8"你好",true),"external personal dictionary edit");
+      s=engine.Key('1',yanvy::kLearningAllowed);Check(s.commit==u8"您好","background changes cannot remap a displayed choice");
+      for(const auto& e:data.Entries())if(e.schema==1&&e.code=="nihao"&&e.text==u8"你好")data.Remove(e);
+      engine.Clear();type("nihao");s=engine.Key('1',0);Check(s.commit.empty()&&s.input.empty(),"privacy changes cancel rather than remap personal choices");
+      engine.Clear();type("nihao");engine.Key(0xff54,yanvy::kLearningAllowed);s=engine.Key(' ',yanvy::kLearningAllowed);Check(s.commit==u8"你好","arrow and space select displayed raw candidate");
+      engine.Clear();s=type("hytx");Check(s.candidates.size()&&s.candidates[0]==u8"收到，我会尽快处理。","custom sentence offered for its code");
+      s=engine.Key(' ',yanvy::kLearningAllowed);Check(s.commit==u8"收到，我会尽快处理。","custom sentence commits once");
+      engine.Clear();s=type("nihao",0);Check(s.candidates.size()&&s.candidates[0]==u8"你好","legacy or sensitive clients get fixed candidates");
+      Check(engine.FlushLearning(),"background saves finish");auto frequency=data.Suggest(1,"nihao")[0].count;engine.Key('2',0);Check(data.Suggest(1,"nihao")[0].count==frequency,"unattested input cannot learn");
+      Enable(root,false);engine.Clear();s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"你好","pause restores fixed ordering immediately");
+      Enable(root,true);engine.Clear();type("wojintianyoukong");s=engine.Key(' ',yanvy::kLearningAllowed);
+      Check(engine.FlushLearning(),"sentence save finishes off the key thread");
+      Check(!s.commit.empty()&&data.Suggest(1,"wojintianyoukong").size()==1,"real composed sentence is learned");
+      engine.Clear();type("zhongguo");
+      HANDLE held=CreateMutexW(nullptr,TRUE,(L"Global\\YANVY.LocalLearning."+yanvy::UserSid()).c_str());
+      auto start=std::chrono::steady_clock::now();s=engine.Key(' ',yanvy::kLearningAllowed);auto elapsed=std::chrono::steady_clock::now()-start;
+      ReleaseMutex(held);CloseHandle(held);
+      Check(!s.commit.empty()&&elapsed<std::chrono::milliseconds(300),"busy disk writer never blocks a commit");
+      Check(engine.FlushLearning(),"queued selection persists after writer unlock");
+      for(uint32_t schema=0;schema<ime::kSchemaCount;++schema){
+        auto code=yanvy::Utf8(ime::kSchemaExamples[schema]);Check(data.Remember(schema,code,u8"你好",true),"manual mapping per input scheme");
+        engine.SelectSchema(ime::kSchemaIds[schema]);s=type(code);Check(s.candidates.size()&&s.candidates[0]==u8"你好","personal candidates in each of five schemes");
+        engine.Clear();
+      }
+    }
+    auto encrypted=Read(data.File());{std::ofstream f(data.File(),std::ios::binary);f<<"corrupted-synthetic-snapshot";}
+    Check(!data.Remember(1,"ceshi",u8"测试用语"),"corrupt data cannot be silently overwritten");
+    Check(Read(data.File())=="corrupted-synthetic-snapshot","failed write preserves corrupt snapshot for user action");
+    Enable(root,false);Check(data.Clear()&&!std::filesystem::exists(data.File()),"clear removes encrypted data");
+    Check(!data.Remember(1,"nihao",u8"您好")&&!std::filesystem::exists(data.File()),"paused writer cannot resurrect cleared data");
+    const auto obsolete=yanvy::LearningRevision(root);WritePrivateProfileStringW(L"learning",L"change_id",L"synthetic-new-generation",(root/L"settings.ini").c_str());Enable(root,true);
+    Check(!data.Remember(1,"nihao",u8"您好",false,&obsolete)&&!std::filesystem::exists(data.File()),"old queued selection stays deleted even after re-enabling");
+    Check(reopened.Entries().empty(),"running reader notices clear");
+    std::ofstream report(root/L"result.txt");report<<"PASS "<<checks<<" checks\n";std::cout<<"PASS "<<checks<<" checks\n";return 0;
+  }catch(const std::exception& error){std::cerr<<"FAIL "<<error.what()<<"\n";return 1;}
+}

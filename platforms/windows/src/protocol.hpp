@@ -5,6 +5,8 @@
 
 namespace yanvy {
 constexpr uint32_t kMagic = 0x59564e59, kProtocol = 2;
+// An explicit per-key scope attestation; old clients cannot enable learning.
+constexpr uint32_t kLearningAllowed = 0x10000000;
 enum class Op : uint32_t { Focus = 1, Key, Clear, State, OpenSettings };
 // Fixed-width, pointer-free local IPC; identical in 32- and 64-bit clients.
 struct Request {

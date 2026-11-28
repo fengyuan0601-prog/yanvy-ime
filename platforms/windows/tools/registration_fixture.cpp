@@ -44,7 +44,7 @@ struct PreviousStates {
 int wmain() {
   try {
     constexpr size_t generations=std::size(yanvy::kPreviousTextServices);
-    Require(generations==6,"all six previous generations must be listed");
+    Require(generations==7,"all seven previous generations must be listed");
     for(const auto& previous:yanvy::kPreviousTextServices){
       Require(*previous.service!=yanvy::kService&&*previous.profile!=yanvy::kProfile,"current identity is in retirement list");
       GUID parsed{};Require(SUCCEEDED(CLSIDFromString(previous.clsid,&parsed))&&parsed==*previous.service,"previous CLSID text differs from binary GUID");

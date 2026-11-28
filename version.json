@@ -1,5 +1,5 @@
 {
-  "version": "0.1.6",
-  "windows_version": "0.1.6.0",
-  "channel": "stable"
+  "version": "0.2.0-beta.1",
+  "windows_version": "0.2.0.1",
+  "channel": "beta"
 }

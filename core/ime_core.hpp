@@ -32,6 +32,10 @@ class Engine {
   Snapshot TypeAscii(const std::string& keys);
   Snapshot State();
   Snapshot Clear();
+  struct Candidate {size_t index;std::string text;};
+  std::vector<Candidate> CandidateSlice(size_t first,size_t count);
+  Snapshot SelectCandidate(size_t index);
+  bool CaretAtEnd() const;
   const char* Version() const;
  private:
   void CheckPrivacy(const std::string& id);

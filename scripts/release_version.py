@@ -10,7 +10,7 @@ _data=json.loads((ROOT/'version.json').read_text(encoding='utf-8'))
 VERSION=_data['version']
 WINDOWS_VERSION=_data['windows_version']
 CHANNEL=_data['channel']
-assert re.fullmatch(r'\d+\.\d+\.\d+(?:-(?:dev|rc)\.\d+)?',VERSION)
+assert re.fullmatch(r'\d+\.\d+\.\d+(?:-(?:dev|beta|rc)\.\d+)?',VERSION)
 assert re.fullmatch(r'\d+\.\d+\.\d+\.\d+',WINDOWS_VERSION)
-assert CHANNEL in ('development','release-candidate','stable')
+assert CHANNEL in ('development','beta','release-candidate','stable')
 assert all(int(n)<=65535 for n in WINDOWS_VERSION.split('.'))
