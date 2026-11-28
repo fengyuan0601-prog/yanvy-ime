@@ -81,7 +81,10 @@ int wmain(int argc,wchar_t** argv){
       Check(fallback.select_again&&fallback.state.handled&&fallback.state.commit.empty()&&
             fallback.state.input==before.input&&fallback.state.preedit==before.preedit&&
             fallback.state.candidates[0]==u8"你好","temporary scope failure preserves composition and shows fixed list");
-      Check(press('1').commit==u8"你好","recovered scope does not remap the replacement list");
+      // This selection tests the replacement order only. Don't queue a
+      // second learned phrase that could later occupy the raw candidate's row.
+      Check(engine.Key('1',yanvy::kLearningAllowed).state.commit==u8"你好",
+            "recovered scope does not remap the replacement list");
       engine.Clear();type("nihao");
       fallback=engine.Select(0,0);
       Check(fallback.select_again&&fallback.state.input==before.input&&fallback.state.commit.empty(),
