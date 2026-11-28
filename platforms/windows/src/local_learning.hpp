@@ -102,8 +102,8 @@ class LocalLearning {
     CheckPath();entries_.clear();loaded_=false;
     HANDLE file=CreateFileW(File().c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE){if(GetLastError()==ERROR_FILE_NOT_FOUND||GetLastError()==ERROR_PATH_NOT_FOUND){stamp_={};loaded_=true;return;}throw std::runtime_error("Cannot read local learning.");}
-    LARGE_INTEGER size{};FILETIME stamp{};std::vector<BYTE> cipher;DWORD read=0;
-    bool ok=GetFileSizeEx(file,&size)&&size.QuadPart>0&&size.QuadPart<=4*1024*1024&&GetFileTime(file,nullptr,nullptr,&stamp);
+    LARGE_INTEGER size{};BY_HANDLE_FILE_INFORMATION info{};std::vector<BYTE> cipher;DWORD read=0;
+    bool ok=GetFileSizeEx(file,&size)&&size.QuadPart>0&&size.QuadPart<=4*1024*1024&&GetFileInformationByHandle(file,&info);
     if(ok){cipher.resize(size_t(size.QuadPart));ok=ReadFile(file,cipher.data(),DWORD(cipher.size()),&read,nullptr)&&read==cipher.size();}CloseHandle(file);
     if(!ok)throw std::runtime_error("Invalid local learning file.");
     DATA_BLOB in{DWORD(cipher.size()),cipher.data()},out{};
@@ -123,15 +123,21 @@ class LocalLearning {
       values.push_back(std::move(e));
     }
     if(at!=plain.size())throw std::runtime_error("Invalid local learning tail.");
-    entries_=std::move(values);stamp_=stamp;loaded_=true;
+    entries_=std::move(values);stamp_=info.ftLastWriteTime;file_id_=(uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow;volume_=info.dwVolumeSerialNumber;loaded_=true;
   }
   void Refresh(){
-    CheckPath();WIN32_FILE_ATTRIBUTE_DATA attr{};
-    if(!GetFileAttributesExW(File().c_str(),GetFileExInfoStandard,&attr)){
+    CheckPath();
+    HANDLE file=CreateFileW(File().c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file==INVALID_HANDLE_VALUE){
       DWORD error=GetLastError();if(error!=ERROR_FILE_NOT_FOUND&&error!=ERROR_PATH_NOT_FOUND)throw std::runtime_error("Cannot inspect local learning.");
       entries_.clear();stamp_={};loaded_=true;return;
     }
-    if(!loaded_||CompareFileTime(&stamp_,&attr.ftLastWriteTime)!=0){Guard lock(root_,0);if(lock.mutex)Load();}
+    BY_HANDLE_FILE_INFORMATION info{};bool ok=GetFileInformationByHandle(file,&info)!=FALSE;CloseHandle(file);
+    if(!ok||(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))throw std::runtime_error("Invalid local learning snapshot.");
+    const uint64_t id=(uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow;
+    // Atomic replacements may have identical last-write times on fast disks.
+    // File identity must participate or a running reader can keep stale words.
+    if(!loaded_||id!=file_id_||volume_!=info.dwVolumeSerialNumber||CompareFileTime(&stamp_,&info.ftLastWriteTime)!=0){Guard lock(root_,0);if(lock.mutex)Load();}
   }
   void Save(){
     CheckPath();std::error_code error;std::filesystem::create_directories(Directory(),error);if(error)throw std::runtime_error("Cannot create local learning directory.");
@@ -156,6 +162,6 @@ class LocalLearning {
     if(!ok){DeleteFileW(temporary.c_str());throw std::runtime_error("Cannot save local learning.");}loaded_=false;
   }
   bool Transaction(const std::function<void()>& update,bool require_enabled=false,const std::wstring* revision=nullptr){try{Guard lock(root_);if(require_enabled&&(!LearningEnabled(root_)||(revision&&*revision!=LearningRevision(root_))))return false;Load();update();Save();return true;}catch(...){loaded_=false;entries_.clear();return false;}}
-  std::filesystem::path root_;std::vector<LearnedPhrase> entries_;FILETIME stamp_{};bool loaded_=false;
+  std::filesystem::path root_;std::vector<LearnedPhrase> entries_;FILETIME stamp_{};uint64_t file_id_=0;DWORD volume_=0;bool loaded_=false;
 };
 }

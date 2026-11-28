@@ -40,6 +40,11 @@ int wmain(int argc,wchar_t** argv){
     yanvy::LocalLearning reopened(root);Check(reopened.Suggest(1,"nihao")[0].count==2,"encrypted data survives restart");
     Check(reopened.Remember(1,"hytx",u8"收到，我会尽快处理。",true),"manual sentence and short code");
     Check(data.Suggest(1,"hytx").size()==1,"other instance sees atomic update");
+    WIN32_FILE_ATTRIBUTE_DATA original{};GetFileAttributesExW(data.File().c_str(),GetFileExInfoStandard,&original);auto old_count=data.Suggest(1,"nihao")[0].count;
+    Check(reopened.Remember(1,"nihao",u8"您好"),"replace snapshot with same-size phrase frequency update");
+    HANDLE timestamp=CreateFileW(data.File().c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    Check(timestamp!=INVALID_HANDLE_VALUE&&SetFileTime(timestamp,nullptr,nullptr,&original.ftLastWriteTime),"restore exact native last-write timestamp");CloseHandle(timestamp);
+    Check(data.Suggest(1,"nihao")[0].count==old_count+1,"identical timestamps cannot hide an atomic snapshot replacement");
     std::thread a([&]{yanvy::LocalLearning writer(root);for(int i=0;i<8;++i)if(!writer.Remember(1,"ceshi",u8"测试用语"))std::terminate();});
     std::thread b([&]{yanvy::LocalLearning writer(root);for(int i=0;i<8;++i)if(!writer.Remember(1,"ceshi",u8"测试用语"))std::terminate();});a.join();b.join();
     Check(data.Suggest(1,"ceshi")[0].count==16,"concurrent writers keep every selection");
@@ -68,7 +73,8 @@ int wmain(int argc,wchar_t** argv){
       Enable(root,false);engine.Clear();s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"你好","pause restores fixed ordering immediately");
       Enable(root,true);engine.Clear();type("wojintianyoukong");s=engine.Key(' ',yanvy::kLearningAllowed);
       Check(engine.FlushLearning(),"sentence save finishes off the key thread");
-      Check(!s.commit.empty()&&data.Suggest(1,"wojintianyoukong").size()==1,"real composed sentence is learned");
+      Check(!s.commit.empty(),"real composed sentence commits");
+      Check(data.Suggest(1,"wojintianyoukong").size()==1,"real composed sentence is learned");
       engine.Clear();type("zhongguo");
       HANDLE held=CreateMutexW(nullptr,TRUE,(L"Global\\YANVY.LocalLearning."+yanvy::UserSid()).c_str());
       auto start=std::chrono::steady_clock::now();s=engine.Key(' ',yanvy::kLearningAllowed);auto elapsed=std::chrono::steady_clock::now()-start;
