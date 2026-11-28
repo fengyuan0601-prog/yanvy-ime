@@ -27,6 +27,7 @@ int wmain(int argc,wchar_t** argv){
     yanvy::LocalLearning data(root);Check(!yanvy::LearningEnabled(root),"learning defaults off");
     Check(!data.Remember(1,"nihao",u8"您好"),"automatic learning needs saved consent");
     Check(!std::filesystem::exists(data.File()),"disabled learning creates no dictionary");
+    Check(data.Clear(),"clearing an empty store succeeds");
     Enable(root,true);
     Check(!data.Remember(1,"password1",u8"您好"),"reject digit-bearing automatic code");
     Check(!data.Remember(1,"secret",u8"密码123456"),"reject numeric secrets");
@@ -90,7 +91,11 @@ int wmain(int argc,wchar_t** argv){
     auto encrypted=Read(data.File());{std::ofstream f(data.File(),std::ios::binary);f<<"corrupted-synthetic-snapshot";}
     Check(!data.Remember(1,"ceshi",u8"测试用语"),"corrupt data cannot be silently overwritten");
     Check(Read(data.File())=="corrupted-synthetic-snapshot","failed write preserves corrupt snapshot for user action");
-    Enable(root,false);Check(data.Clear()&&!std::filesystem::exists(data.File()),"clear removes encrypted data");
+    auto orphan=data.Directory()/L"pending-{E9FDF78B-B2F2-45BE-8E86-5FD7C300EBB0}.dat";
+    {std::ofstream f(orphan,std::ios::binary);f.write(encrypted.data(),std::streamsize(encrypted.size()));}
+    {std::ofstream f(data.Directory()/L"notes.txt");f<<"synthetic unrelated file";}
+    Enable(root,false);Check(data.Clear()&&!std::filesystem::exists(data.File())&&!std::filesystem::exists(orphan),"clear removes encrypted data and crash leftovers");
+    Check(Read(data.Directory()/L"notes.txt")=="synthetic unrelated file","clear preserves unrelated files");
     Check(!data.Remember(1,"nihao",u8"您好")&&!std::filesystem::exists(data.File()),"paused writer cannot resurrect cleared data");
     const auto obsolete=yanvy::LearningRevision(root);WritePrivateProfileStringW(L"learning",L"change_id",L"synthetic-new-generation",(root/L"settings.ini").c_str());Enable(root,true);
     Check(!data.Remember(1,"nihao",u8"您好",false,&obsolete)&&!std::filesystem::exists(data.File()),"old queued selection stays deleted even after re-enabling");

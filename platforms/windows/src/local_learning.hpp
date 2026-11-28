@@ -75,6 +75,16 @@ class LocalLearning {
   bool Clear() {
     try{Guard lock(root_);CheckPath();
       if(!DeleteFileW(File().c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND&&GetLastError()!=ERROR_PATH_NOT_FOUND)return false;
+      // A crash between writing and replacing can leave encrypted snapshots.
+      // Remove only our exact GUID filenames; retain unrelated user files.
+      std::error_code error;
+      if(std::filesystem::is_directory(Directory(),error))for(const auto& entry:std::filesystem::directory_iterator(Directory())){
+        const auto name=entry.path().filename().wstring();
+        if(name.size()!=50||name.compare(0,8,L"pending-")!=0||name.compare(46,4,L".dat")!=0)continue;
+        GUID guid{};const auto id=name.substr(8,38);if(FAILED(CLSIDFromString(id.c_str(),&guid)))continue;
+        if(!PlainLocalPath(entry.path())||!entry.is_regular_file()||!DeleteFileW(entry.path().c_str()))return false;
+      }
+      if(error&&error!=std::errc::no_such_file_or_directory)return false;
       entries_.clear();loaded_=false;return true;
     }catch(...){return false;}
   }
