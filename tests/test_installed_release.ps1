@@ -43,7 +43,7 @@ $steps = [ordered]@{}
 function Invoke-Checked {
   param(
     [string]$Name, [string]$File, [string[]]$Arguments,
-    [int[]]$Allowed = @(0), [pscredential]$User, [string[]]$ExpectedOutput = @()
+    [int[]]$Allowed = @(0), [pscredential]$User
   )
   $output = Join-Path $work "$Name.out"
   $errors = Join-Path $work "$Name.err"
@@ -71,9 +71,6 @@ function Invoke-Checked {
     Get-Content -LiteralPath $output,$errors | Write-Host
     throw "$Name returned $result"
   }
-  foreach ($line in $ExpectedOutput) {
-    if ($line -notin @(Get-Content -LiteralPath $output)) { throw "$Name missing expected status $line" }
-  }
   Write-Host "$Name passed (exit $result)"
 }
 
@@ -92,7 +89,14 @@ function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$Data
   $dll32 = '"' + (Join-Path $runtime 'YANVY-TSF-x86.dll') + '"'
   Invoke-Checked -Name "$Prefix-x86-com" -File (Join-Path $runtime 'YANVY-Check-x86.exe') -Arguments @($dll32)
   Invoke-Checked -Name "$Prefix-enable-user" -File $installedSetup -Arguments @('--enable-user') -User $User
-  Invoke-Checked -Name "$Prefix-profile" -File $installedSetup -Arguments @('--status') -User $User -ExpectedOutput @('profile_registered=true','profile_enabled=true')
+  $status = Join-Path $writable "$Prefix-profile.txt"
+  Invoke-Checked -Name "$Prefix-profile" -File $powershell -User $User -Arguments @(
+    '-NoProfile','-NonInteractive','-File',('"' + $profileProbe + '"'),('"' + $installedSetup + '"'),('"' + $status + '"'))
+  $lines = @(Get-Content -LiteralPath $status)
+  if ('profile_registered=true' -notin $lines -or 'profile_enabled=true' -notin $lines) {
+    $lines | Write-Host
+    throw "$Prefix registered TSF profile is unavailable to the fixture user"
+  }
 }
 
 $qaName = 'YanvyQA' + [guid]::NewGuid().ToString('N').Substring(0,8)
@@ -109,6 +113,25 @@ try {
   Grant-QAAccess $work $account.SID 'ReadAndExecute'
   Grant-QAAccess $writable $account.SID 'Modify'
   $env:TEMP = $env:TMP = $writable
+  $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+  $languageSetup = Join-Path $work 'set-language.ps1'
+  @'
+$ErrorActionPreference = 'Stop'
+$languages = New-WinUserLanguageList -Language 'zh-CN'
+$languages.Add('en-US')
+Set-WinUserLanguageList -LanguageList $languages -Force
+if ('zh-CN' -notin (Get-WinUserLanguageList).LanguageTag) { exit 1 }
+'@ | Set-Content -LiteralPath $languageSetup -Encoding utf8BOM
+  Invoke-Checked -Name 'fixture-user-language' -File $powershell -User $credential -Arguments @(
+    '-NoProfile','-NonInteractive','-File',('"' + $languageSetup + '"'))
+
+  $profileProbe = Join-Path $work 'read-profile.ps1'
+  @'
+param([string]$Setup, [string]$Status)
+$ErrorActionPreference = 'Stop'
+& $Setup --status | Set-Content -LiteralPath $Status -Encoding UTF8
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $profileProbe -Encoding utf8BOM
 
   if ($Upgrade) {
     $oldSetup = Join-Path $work 'setup-0.1.6.exe'
