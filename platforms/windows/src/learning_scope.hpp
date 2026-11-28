@@ -4,44 +4,60 @@
 #include <inputscope.h>
 
 namespace yanvy {
-// Windows SDK inputscope.h GUID; MinGW's uuid archive omits this symbol.
+// Windows SDK inputscope.h GUID. Some MinGW uuid archives omit it.
 inline constexpr GUID kInputScopeProperty{0x1713dd5a,0x68e7,0x4a5b,{0x9a,0xf6,0x59,0x2a,0x59,0x5c,0x77,0x8d}};
-inline bool LearnableScope(InputScope scope){
-  // Everything not explicitly recognized as ordinary prose is excluded,
-  // including passwords, PINs, private fields, logins, email and numbers.
-  return scope==IS_DEFAULT||scope==IS_TEXT||scope==IS_CHAT||scope==IS_CHAT_WITHOUT_EMOJI||
-    scope==IS_CHINESE_HALFWIDTH||scope==IS_CHINESE_FULLWIDTH||scope==IS_NATIVE_SCRIPT;
+enum class LearningScope { Unavailable, Ordinary, Restricted };
+
+inline bool LearnableScope(InputScope scope) {
+  return scope == IS_DEFAULT || scope == IS_TEXT || scope == IS_CHAT ||
+         scope == IS_CHAT_WITHOUT_EMOJI || scope == IS_CHINESE_HALFWIDTH ||
+         scope == IS_CHINESE_FULLWIDTH || scope == IS_NATIVE_SCRIPT;
 }
-inline bool CanLearnInContext(IUnknown* service,ITfContext* context,TfClientId client){
-  if(!service||!context)return false;
-  bool allowed=false;EditSessionOrder order;
-  auto edit=new(std::nothrow) EditSession(service,context,order,[&](TfEditCookie ec){
-    Microsoft::WRL::ComPtr<ITfReadOnlyProperty> property;
-    if(FAILED(context->GetAppProperty(kInputScopeProperty,&property))||!property)return E_FAIL;
-    TF_SELECTION selection{};ULONG fetched=0;
-    if(FAILED(context->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&fetched))||!fetched||!selection.range)return E_FAIL;
-    Microsoft::WRL::ComPtr<ITfRange> range;range.Attach(selection.range);
-    VARIANT value;VariantInit(&value);HRESULT result=property->GetValue(ec,range.Get(),&value);
-    if(SUCCEEDED(result)){
-      if(value.vt==VT_EMPTY)allowed=true; // TSF's ordinary default text scope.
-      else if(value.vt==VT_UNKNOWN&&value.punkVal){
-        Microsoft::WRL::ComPtr<ITfInputScope> scope;
-        if(SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope)))){
-          InputScope* scopes=nullptr;UINT count=0;
-          if(SUCCEEDED(scope->GetInputScopes(&scopes,&count))&&scopes&&count&&count<=64){
-            allowed=true;for(UINT i=0;i<count;++i)allowed=allowed&&LearnableScope(scopes[i]);
-          }
-          CoTaskMemFree(scopes);
-        }
-      }
-    }
-    VariantClear(&value);return result;
-  });
-  if(!edit)return false;
-  HRESULT outcome=E_FAIL;HRESULT request=context->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READ,&outcome);
-  const bool invoked=edit->Invoked();edit->Release();
-  // Do not queue a read that could inspect a later field. Failed/unknown scope
-  // only disables personalization for this key, never Chinese input itself.
-  return SUCCEEDED(request)&&SUCCEEDED(outcome)&&invoked&&allowed;
+
+inline bool PasswordEdit(HWND window) {
+  if (!window || !(GetWindowLongPtrW(window, GWL_STYLE) & ES_PASSWORD)) return false;
+  wchar_t name[32]{};
+  GetClassNameW(window, name, int(std::size(name)));
+  return _wcsicmp(name, L"Edit") == 0 || _wcsnicmp(name, L"RichEdit", 8) == 0;
+}
+
+// Inspect only field metadata, under the same edit lock used to apply the
+// result. The range identifies the current field. Its contents are never read.
+inline LearningScope ReadLearningScope(ITfContext* context, TfEditCookie cookie) {
+  if (!context) return LearningScope::Unavailable;
+  if (PasswordEdit(GetFocus())) return LearningScope::Restricted;
+  Microsoft::WRL::ComPtr<ITfReadOnlyProperty> property;
+  if (FAILED(context->GetAppProperty(kInputScopeProperty, &property)) || !property)
+    return LearningScope::Unavailable;
+
+  TF_SELECTION selection{};
+  ULONG fetched = 0;
+  if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) ||
+      !fetched || !selection.range) return LearningScope::Unavailable;
+  Microsoft::WRL::ComPtr<ITfRange> range;
+  range.Attach(selection.range);
+  VARIANT value;
+  VariantInit(&value);
+  struct ClearValue { VARIANT& value; ~ClearValue() { VariantClear(&value); } } cleanup{value};
+  const HRESULT value_result = property->GetValue(cookie, range.Get(), &value);
+  if (FAILED(value_result)) return LearningScope::Unavailable;
+  if (value.vt == VT_EMPTY) {
+    // S_FALSE can also describe a range crossing different field scopes.
+    BOOL empty = FALSE;
+    return value_result == S_OK || (SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty)
+        ? LearningScope::Ordinary : LearningScope::Unavailable;
+  }
+  if (value.vt != VT_UNKNOWN || !value.punkVal) return LearningScope::Unavailable;
+  Microsoft::WRL::ComPtr<ITfInputScope> input;
+  if (FAILED(value.punkVal->QueryInterface(IID_PPV_ARGS(&input)))) return LearningScope::Unavailable;
+
+  InputScope* scopes = nullptr;
+  UINT count = 0;
+  const HRESULT result = input->GetInputScopes(&scopes, &count);
+  struct FreeScopes { InputScope* value; ~FreeScopes() { CoTaskMemFree(value); } } free{scopes};
+  if (FAILED(result) || !scopes || !count || count > 64) return LearningScope::Unavailable;
+  for (UINT i=0; i<count; ++i)
+    if (!LearnableScope(scopes[i])) return LearningScope::Restricted;
+  return LearningScope::Ordinary;
 }
 }

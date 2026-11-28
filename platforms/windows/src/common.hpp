@@ -148,7 +148,7 @@ inline std::wstring ObjectNameForVersion(const wchar_t* prefix, unsigned version
 #endif
   return name;
 }
-inline std::wstring ObjectName(const wchar_t* prefix) { return ObjectNameForVersion(prefix,9); }
+inline std::wstring ObjectName(const wchar_t* prefix) { return ObjectNameForVersion(prefix,kBrokerVersion); }
 inline std::wstring PipeName() { return ObjectName(L"\\\\.\\pipe\\"); }
 // Bound both the connection and each IO operation. A failed engine never
 // leaves a host application waiting indefinitely for a keyboard response.
@@ -170,22 +170,23 @@ inline bool Transfer(HANDLE pipe, void* buffer, DWORD size, bool write, DWORD ti
   CloseHandle(ov.hEvent);
   return ok && done == size;
 }
-inline bool Call(const Request& request, Response& response) {
+inline bool Call(const Request& request, Response& response, int attempts=20, DWORD timeout=500) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  for (int attempt=0; attempt<20; ++attempt) {
-    pipe = CreateFileW(PipeName().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+  const auto pipe_name = PipeName();
+  for (int attempt=0; attempt<attempts; ++attempt) {
+    pipe = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                       OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     if (pipe != INVALID_HANDLE_VALUE) break;
     if (GetLastError() != ERROR_PIPE_BUSY && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
-    Sleep(5);
+    if (attempt+1 < attempts) Sleep(5);
   }
   if (pipe == INVALID_HANDLE_VALUE) return false;
   DWORD mode = PIPE_READMODE_MESSAGE;
   bool ok = SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
-      Transfer(pipe, const_cast<Request*>(&request), sizeof(request), true) &&
-      Transfer(pipe, &response, sizeof(response), false);
+      Transfer(pipe, const_cast<Request*>(&request), sizeof(request), true, timeout) &&
+      Transfer(pipe, &response, sizeof(response), false, timeout);
   BYTE ack = 1;
-  if (ok) Transfer(pipe, &ack, sizeof(ack), true);
+  if (ok) Transfer(pipe, &ack, sizeof(ack), true, timeout);
   CloseHandle(pipe);
   return ok && response.magic == kMagic && response.version == kProtocol && response.ok;
 }

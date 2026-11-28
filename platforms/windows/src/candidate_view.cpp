@@ -87,10 +87,14 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
     Fill(dc,{left+D(14),y+D(7),bounds.right-D(14),y+D(8)},p.line);
     auto page=L"第 "+std::to_wstring(state_.page+1)+L" 页";
     Label(dc,page.c_str(),{left+D(15),y+D(10),left+D(85),bounds.bottom-D(4)},small_,p.muted);
-    Label(dc,(!state_.last_page||state_.page)?L"PgUp / PgDn 翻页":L"空格确认 · 数字选词",
-          {left+D(80),y+D(10),bounds.right-D(15),bounds.bottom-D(4)},small_,p.muted,DT_RIGHT);
+    const bool select_again = (state_.ok & kSelectAgain) != 0;
+    const auto hint = select_again ? L"候选已更新，请重新选择" :
+        (!state_.last_page || state_.page) ? L"PgUp / PgDn 翻页" : L"空格确认 · 数字选词";
+    Label(dc,hint,{left+D(80),y+D(10),bounds.right-D(15),bounds.bottom-D(4)},
+          small_,select_again ? p.accent : p.muted,DT_RIGHT);
   }else if(has_code_){
-    Label(dc,L"暂无候选 · Enter 提交编码",{left+D(15),y,bounds.right-D(15),bounds.bottom-D(6)},small_,p.muted);
+    const auto hint = (state_.ok & kSelectAgain) ? L"个人候选已暂停 · 可继续编辑编码" : L"暂无候选 · Enter 提交编码";
+    Label(dc,hint,{left+D(15),y,bounds.right-D(15),bounds.bottom-D(6)},small_,p.muted);
   }else{
     Label(dc,L"Ctrl+Space  中英切换",{left+D(15),top+D(44),bounds.right-D(15),top+D(68)},small_,p.muted);
     Label(dc,L"Ctrl+Shift+F12  五笔 / 拼音",{left+D(15),top+D(67),bounds.right-D(15),bounds.bottom-D(9)},small_,p.muted);

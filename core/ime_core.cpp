@@ -316,5 +316,11 @@ std::vector<Engine::Candidate> Engine::CandidateSlice(size_t first,size_t count)
 Snapshot Engine::SelectCandidate(size_t index) {
   bool handled=api_->select_candidate(session_,index);auto state=State();state.handled=handled;return state;
 }
+Snapshot Engine::SelectCandidateOnPage(size_t index) {
+  const bool handled = api_->select_candidate_on_current_page(session_, index);
+  auto state = State();
+  state.handled = handled;
+  return state;
+}
 bool Engine::CaretAtEnd() const {const char* input=api_->get_input(session_);return input&&api_->get_caret_pos(session_)==std::char_traits<char>::length(input);}
 }  // namespace ime

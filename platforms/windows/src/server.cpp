@@ -18,7 +18,7 @@ template<size_t N> void Copy(wchar_t (&dest)[N], const std::string& source) {
 }
 yanvy::Response Pack(const ime::Snapshot& state) {
   yanvy::Response r;
-  r.ok = 1;
+  r.ok = yanvy::kResponseOk;
   r.handled = state.handled;
   r.page = state.page;
   r.highlighted = state.highlighted;
@@ -61,7 +61,12 @@ struct LegacyBridge {
         yanvy::Request request;yanvy::Response response;
         if (yanvy::Transfer(pipe,&request,sizeof(request),false,1000) &&
             request.magic==yanvy::kMagic && request.version==yanvy::kProtocol && request.schema<ime::kSchemaCount) {
-          yanvy::Call(request,response);
+          // Loaded older clients can keep typing, but cannot confirm writes
+          // inside a current TSF edit. They use the fixed dictionary.
+          if (request.op <= yanvy::Op::OpenSettings) {
+            if (request.op == yanvy::Op::Key) request.modifiers &= ~yanvy::kLearningAllowed;
+            yanvy::Call(request,response);
+          }
           if (yanvy::Transfer(pipe,&response,sizeof(response),true)) {
             BYTE ack=0;yanvy::Transfer(pipe,&ack,sizeof(ack),false);
           }
@@ -74,10 +79,10 @@ struct LegacyBridge {
 };
 struct LegacyBridges {
   HANDLE stop;
-  std::array<LegacyBridge,7> items{};
+  std::array<LegacyBridge,yanvy::kBrokerVersion-yanvy::kFirstCompatibleBroker> items{};
   bool Start(SECURITY_ATTRIBUTES* security) {
     for (size_t i=0;i<items.size();++i) {
-      items[i].version=unsigned(i+2);items[i].stop=stop;items[i].security=security;
+      items[i].version=unsigned(i+yanvy::kFirstCompatibleBroker);items[i].stop=stop;items[i].security=security;
       items[i].thread=CreateThread(nullptr,0,LegacyBridge::Run,&items[i],0,nullptr);
       if (!items[i].thread) return false;
     }
@@ -169,10 +174,27 @@ int Serve(const std::filesystem::path& test_profile = {}) {
               r = Pack(owns ? engine.Clear() : ime::Snapshot{});
             } else if (owns && q.op == yanvy::Op::State) {
               r = Pack(engine.State());
-            } else if (owns && q.op == yanvy::Op::Key && q.key <= 0xffff && !(q.modifiers & ~(0x400000ffu|yanvy::kLearningAllowed))) {
-              auto state = engine.Key(int(q.key), int(q.modifiers));
-              if (state.input.size() > 1023 || state.preedit.size() > 2047 || state.commit.size() > 8191) engine.Clear();
-              else r = Pack(state);
+            } else if (owns && q.op == yanvy::Op::ConfirmCommit && q.key &&
+                       q.key <= yanvy::kKeyCodeMask && !q.modifiers) {
+              if (engine.Confirm(uint16_t(q.key))) r.ok = yanvy::kResponseOk;
+            } else if (owns && !(q.modifiers & ~(yanvy::kRimeModifiers|yanvy::kLearningAllowed)) &&
+                       (q.op == yanvy::Op::Input || q.op == yanvy::Op::Select ||
+                        (q.op == yanvy::Op::Key && q.key <= yanvy::kKeyCodeMask))) {
+              const int key = int(q.key & yanvy::kKeyCodeMask);
+              const auto receipt = uint16_t(q.key >> 16);
+              const auto modifiers = q.op == yanvy::Op::Key ? q.modifiers & yanvy::kRimeModifiers : q.modifiers;
+              const auto input = q.op == yanvy::Op::Select
+                  ? engine.Select(key, modifiers, receipt) : engine.Key(key, modifiers, receipt);
+              const auto& state = input.state;
+              if (state.input.size() > 1023 || state.preedit.size() > 2047 || state.commit.size() > 8191) {
+                engine.Clear();
+              } else {
+                r = Pack(state);
+                if (q.op != yanvy::Op::Key) {
+                  if (input.confirm_learning) r.ok |= yanvy::kConfirmLearning;
+                  if (input.select_again) r.ok |= yanvy::kSelectAgain;
+                }
+              }
             }
           } catch (...) {
             engine.Clear();

@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--profile-dir", type=Path)
+    parser.add_argument("--check-learning", action="store_true",
+                        help="Use a fresh isolated parent profile with learning pre-enabled")
     parser.add_argument("--namespace", required=True, help="Unique lowercase UUID for an isolated fixture broker")
     args = parser.parse_args()
     if len(args.namespace)!=32 or any(ch not in '0123456789abcdef' for ch in args.namespace):
@@ -56,7 +58,7 @@ def main():
     session = w.DWORD()
     assert k.ProcessIdToSessionId(os.getpid(), c.byref(session))
     pipe_base = rf"\\.\pipe\YANVY-v{{}}-{sid.value}-{session.value}-test-{args.namespace}"
-    pipe = pipe_base.format(9)
+    pipe = pipe_base.format(10)
     k.LocalFree(sid)
     k.CloseHandle(token)
     checks = []
@@ -66,8 +68,8 @@ def main():
             raise AssertionError(name)
         checks.append({"name": name, "status": "PASS"})
 
-    def call(owner, op, key=0, schema=0, raw_version=2, endpoint=9):
-        q = Request(MAGIC, raw_version, op, key, 0, schema, (c.c_ubyte * 16).from_buffer_copy(owner.bytes_le))
+    def call(owner, op, key=0, schema=0, raw_version=2, endpoint=10, modifiers=0):
+        q = Request(MAGIC, raw_version, op, key, modifiers, schema, (c.c_ubyte * 16).from_buffer_copy(owner.bytes_le))
         handle = w.HANDLE(-1).value
         for _ in range(100):
             handle = k.CreateFileW(pipe_base.format(endpoint), 0xC0000000, 0, None, 3, 0, None)
@@ -97,7 +99,7 @@ def main():
         time.sleep(.05)
     check("cross_arch_protocol_layout", c.sizeof(Request) == 40 and c.sizeof(Response) == 17444)
     one, two = uuid.uuid4(), uuid.uuid4()
-    for endpoint in range(2,9):
+    for endpoint in range(2,10):
         check(f"legacy_v{endpoint}_focus",call(one,1,schema=1,endpoint=endpoint).ok==1)
         check(f"legacy_v{endpoint}_real_input",call(one,2,ord('n'),schema=1,endpoint=endpoint).input=='n')
         check(f"legacy_v{endpoint}_shared_state",call(one,4,schema=1).input=='n')
@@ -166,6 +168,44 @@ def main():
     check("no_userdb_in_broker_profile", not any("userdb" in p.name for p in profile.rglob("*")))
     check("no_body_logs_in_broker_profile", not any(p.suffix in (".log", ".jsonl", ".dmp") for p in files))
     check("synthetic_canary_not_persisted", not any(marker.encode() in p.read_bytes() for p in files))
+    if args.check_learning:
+        if not args.profile_dir or args.profile_dir.name != "profile":
+            parser.error("--check-learning requires the fixture user's profile subfolder")
+        learning_file = profile.parent / "local-learning" / "phrases-v1.dat"
+        check("legacy_input_has_not_learned", not learning_file.exists())
+        call(one, 1)
+        scope = 0x10000000
+        receipt = 318
+        def type_wubi():
+            for key in "wqvb":
+                result = call(one, 6, ord(key), modifiers=scope)
+            return result
+        type_wubi()
+        result = call(one, 7, (receipt << 16) | 1, modifiers=scope)
+        check("modern_mouse_choice_requests_receipt", result.ok == 3 and result.commit == "您好")
+        check("other_owner_cannot_confirm", call(two, 8, receipt).ok == 0)
+        check("legacy_endpoint_cannot_confirm", call(one, 8, receipt, endpoint=9).ok == 0)
+        check("prepared_phrase_not_written", not learning_file.exists())
+        check("applied_phrase_receipt_accepted", call(one, 8, receipt).ok == 1)
+        check("learning_receipt_is_not_replayable", call(one, 8, receipt).ok == 0)
+        for _ in range(100):
+            if learning_file.exists():
+                break
+            time.sleep(.02)
+        check("acknowledged_phrase_written_as_ciphertext",
+              learning_file.exists() and "您好".encode() not in learning_file.read_bytes())
+        check("modern_candidate_order_reflects_applied_phrase", type_wubi().candidates[0].value == "您好")
+        result = call(one, 6, ord("1"), modifiers=0)
+        check("scope_failure_preserves_code_at_wire_boundary",
+              result.ok == 5 and result.input == "wqvb" and not result.commit and result.candidates[0].value == "你好")
+        result = call(one, 6, ord("1"), modifiers=scope)
+        check("repeated_choice_selects_the_fixed_candidate_shown", result.commit == "你好")
+        for key in "wqvb":
+            result = call(one, 2, ord(key), modifiers=scope, endpoint=9)
+        check("old_loaded_tip_cannot_enable_learning", result.ok == 1 and result.candidates[0].value == "你好")
+        call(one, 3)
+        check("personal_store_kept_outside_fixed_rime_profile",
+              not any(p.name == learning_file.name for p in profile.rglob("*")))
     report = {"tested_at_utc": datetime.now(timezone.utc).isoformat(),
               "scope": "Windows native broker, local IPC and real librime. No real application or installation compatibility implied.",
               "server_sha256": hashlib.sha256((args.root / "YANVY-Server.exe").read_bytes()).hexdigest(),

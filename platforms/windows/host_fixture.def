@@ -4,3 +4,4 @@ EXPORTS
   DllCanUnloadNow PRIVATE
   YanvyConfigureTextHost PRIVATE
   YanvyGetTextHostDiagnostics PRIVATE
+  YanvyGetTextHostKeySink PRIVATE

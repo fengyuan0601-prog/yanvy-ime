@@ -29,7 +29,7 @@ bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,b
       WritePrivateProfileStringW(L"learning",L"enabled",value.learning?L"1":L"0",temporary.c_str());
   const bool learning_changed=invalidate_learning||LearningEnabled(ini.parent_path())!=value.learning;
   if(ok&&learning_changed)ok=WritePrivateProfileStringW(L"learning",L"change_id",name,temporary.c_str())!=FALSE;
-  if(ok&&(apply_input||learning_changed))ok=WritePrivateProfileStringW(L"input",L"change_id",name,temporary.c_str())!=FALSE;
+  if(ok&&apply_input)ok=WritePrivateProfileStringW(L"input",L"change_id",name,temporary.c_str())!=FALSE;
   if(ok)ok=MoveFileExW(temporary.c_str(),ini.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
   if(!ok)DeleteFileW(temporary.c_str());
   WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());return ok;

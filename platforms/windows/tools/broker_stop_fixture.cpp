@@ -117,20 +117,20 @@ int wmain(int argc,wchar_t** argv) {
   const std::wstring identity = std::wstring(L"fixture-") + guid;
   DWORD session=0;
   if (!ProcessIdToSessionId(GetCurrentProcessId(),&session)) return 2;
-  std::array<HANDLE,9> events{};
-  struct Close { std::array<HANDLE,9>& events; ~Close(){for(auto h:events)if(h)CloseHandle(h);} } close{events};
-  for (unsigned version=1;version<=9;++version) {
+  std::array<HANDLE,yanvy::kBrokerVersion> events{};
+  struct Close { decltype(events)& handles; ~Close(){for(auto h:handles)if(h)CloseHandle(h);} } close{events};
+  for (unsigned version=1;version<=events.size();++version) {
     const auto name=std::wstring(L"Local\\Stop-YANVY-v")+std::to_wstring(version)+L"-"+identity+L"-"+std::to_wstring(session);
     events[version-1]=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
     if(!events[version-1] || GetLastError()==ERROR_ALREADY_EXISTS) return 3;
   }
   if(FAILED(StopPreviousBrokers(identity,session))) return 4;
-  for(unsigned version=1;version<=9;++version) {
+  for(unsigned version=1;version<=events.size();++version) {
     const bool signaled=WaitForSingleObject(events[version-1],0)==WAIT_OBJECT_0;
-    const bool expected=version>=2&&version<=8;
+    const bool expected=version>=yanvy::kFirstCompatibleBroker&&version<yanvy::kBrokerVersion;
     if(signaled!=expected){std::cerr<<"Unexpected stop state for v"<<version<<'\n';return 5;}
   }
   if(FAILED(StopPreviousBrokers(identity+L"-missing",session)))return 6;
-  std::cout<<"Legacy v2-v8 stop events and current v9 isolation PASS\n";
+  std::cout<<"All legacy stop events and current broker isolation PASS\n";
   return 0;
 }

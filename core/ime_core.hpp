@@ -35,6 +35,7 @@ class Engine {
   struct Candidate {size_t index;std::string text;};
   std::vector<Candidate> CandidateSlice(size_t first,size_t count);
   Snapshot SelectCandidate(size_t index);
+  Snapshot SelectCandidateOnPage(size_t index);
   bool CaretAtEnd() const;
   const char* Version() const;
  private:

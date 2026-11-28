@@ -54,31 +54,81 @@ int wmain(int argc,wchar_t** argv){
     Check(yanvy::LearnableScope(IS_TEXT)&&yanvy::LearnableScope(IS_DEFAULT),"ordinary prose scopes allowed");
     {
       ime::Engine rime(shared.u8string(),profile.u8string());yanvy::PersonalizedEngine engine(rime,root);
-      auto type=[&](const std::string& keys,uint32_t flags=yanvy::kLearningAllowed){ime::Snapshot s;for(unsigned char c:keys)s=engine.Key(c,flags);return s;};
+      uint16_t receipt=0;
+      auto press=[&](int key,uint32_t flags=yanvy::kLearningAllowed) {
+        auto result=engine.Key(key,flags,++receipt);
+        if(result.confirm_learning&&!engine.Confirm(receipt))throw std::runtime_error("valid receipt rejected");
+        return std::move(result.state);
+      };
+      auto type=[&](const std::string& keys,uint32_t flags=yanvy::kLearningAllowed) {
+        ime::Snapshot s;
+        for(unsigned char c:keys)s=press(c,flags);
+        return s;
+      };
       engine.SelectSchema("pinyin_simp");
       auto s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"您好","learned phrase leads real pinyin candidates");
       auto raw=rime.CandidateSlice(0,200);std::set<std::string> seen(s.candidates.begin(),s.candidates.end());
-      for(int i=0;i<30&&!s.last_page;++i){s=engine.Key(0xff56,yanvy::kLearningAllowed);seen.insert(s.candidates.begin(),s.candidates.end());}
+      for(int i=0;i<150&&!s.last_page;++i){s=press(0xff56);seen.insert(s.candidates.begin(),s.candidates.end());}
       bool preserved=true;for(const auto& e:raw)preserved=preserved&&seen.count(e.text);Check(preserved,"personal paging preserves all raw candidates");
-      engine.Clear();type("nihao");s=engine.Key('1',yanvy::kLearningAllowed);Check(s.commit==u8"您好"&&s.input.empty(),"numeric selection commits displayed personalized phrase");
+      engine.Clear();type("nihao");s=press('1');Check(s.commit==u8"您好"&&s.input.empty(),"numeric selection commits displayed personalized phrase");
       Check(engine.State().commit.empty(),"state requests never repeat a commit");
       engine.Clear();type("nihao");Check(data.Remember(1,"nihao",u8"你好",true),"external personal dictionary edit");
-      s=engine.Key('1',yanvy::kLearningAllowed);Check(s.commit==u8"您好","background changes cannot remap a displayed choice");
+      s=press('1');Check(s.commit==u8"您好","background changes cannot remap a displayed choice");
       for(const auto& e:data.Entries())if(e.schema==1&&e.code=="nihao"&&e.text==u8"你好")data.Remove(e);
-      engine.Clear();type("nihao");s=engine.Key('1',0);Check(s.commit.empty()&&s.input.empty(),"privacy changes cancel rather than remap personal choices");
-      engine.Clear();type("nihao");engine.Key(0xff54,yanvy::kLearningAllowed);s=engine.Key(' ',yanvy::kLearningAllowed);Check(s.commit==u8"你好","arrow and space select displayed raw candidate");
+      engine.Clear();
+      const auto before=type("nihao");
+      auto fallback=engine.Key('1',0);
+      Check(fallback.select_again&&fallback.state.handled&&fallback.state.commit.empty()&&
+            fallback.state.input==before.input&&fallback.state.preedit==before.preedit&&
+            fallback.state.candidates[0]==u8"你好","temporary scope failure preserves composition and shows fixed list");
+      Check(press('1').commit==u8"你好","recovered scope does not remap the replacement list");
+      engine.Clear();type("nihao");
+      fallback=engine.Select(0,0);
+      Check(fallback.select_again&&fallback.state.input==before.input&&fallback.state.commit.empty(),
+            "stale personal mouse selection asks again without erasing code");
+      Check(engine.Select(0,0).state.commit==u8"你好","mouse selection uses current fixed-page index");
+      engine.Clear();type("nihao");
+      Check(engine.Select(1,0).state.commit==u8"你好","visible fixed candidate keeps its identity on scope loss");
+      engine.Clear();type("nihao");
+      s=press(0xff08,0);
+      Check(s.input=="niha"&&s.commit.empty(),"backspace edits the original code during scope failure");
+      Check(press('o').candidates[0]==u8"您好","scope recovery can personalize the newly edited code");
+      engine.Clear();type("nihao");press(0xff54);s=press(' ');Check(s.commit==u8"你好","arrow and space select displayed raw candidate");
       engine.Clear();s=type("hytx");Check(s.candidates.size()&&s.candidates[0]==u8"收到，我会尽快处理。","custom sentence offered for its code");
-      s=engine.Key(' ',yanvy::kLearningAllowed);Check(s.commit==u8"收到，我会尽快处理。","custom sentence commits once");
+      s=press(' ');Check(s.commit==u8"收到，我会尽快处理。","custom sentence commits once");
+      engine.Clear();type("nihao");
+      WritePrivateProfileStringW(L"learning",L"change_id",L"synthetic-delete", (root/L"settings.ini").c_str());
+      fallback=engine.Key(' ',yanvy::kLearningAllowed,++receipt);
+      Check(fallback.select_again&&!fallback.confirm_learning&&fallback.state.input=="nihao"&&fallback.state.commit.empty(),
+            "a changed dictionary revision cannot reuse a stale personal entry");
       engine.Clear();s=type("nihao",0);Check(s.candidates.size()&&s.candidates[0]==u8"你好","legacy or sensitive clients get fixed candidates");
-      Check(engine.FlushLearning(),"background saves finish");auto frequency=data.Suggest(1,"nihao")[0].count;engine.Key('2',0);Check(data.Suggest(1,"nihao")[0].count==frequency,"unattested input cannot learn");
+      Check(engine.FlushLearning(),"background saves finish");auto frequency=data.Suggest(1,"nihao")[0].count;press('2',0);Check(data.Suggest(1,"nihao")[0].count==frequency,"unattested input cannot learn");
       Enable(root,false);engine.Clear();s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"你好","pause restores fixed ordering immediately");
-      Enable(root,true);engine.Clear();type("wojintianyoukong");s=engine.Key(' ',yanvy::kLearningAllowed);
+      Enable(root,true);engine.Clear();type("wojintianyoukong");
+      auto reply=engine.Key(' ',yanvy::kLearningAllowed,++receipt);
+      Check(reply.confirm_learning&&!reply.state.commit.empty(),"real composed sentence offers a learning receipt");
+      Check(engine.FlushLearning()&&data.Suggest(1,"wojintianyoukong").empty(),"unapplied sentence is not saved");
+      Check(!engine.Confirm(uint16_t(receipt+1)),"different receipt cannot confirm a selection");
+      Check(engine.Confirm(receipt)&&!engine.Confirm(receipt),"edit receipt is single use");
       Check(engine.FlushLearning(),"sentence save finishes off the key thread");
-      Check(!s.commit.empty(),"real composed sentence commits");
       Check(data.Suggest(1,"wojintianyoukong").size()==1,"real composed sentence is learned");
+      engine.Clear();type("nihaoshijie");
+      reply=engine.Select(1,yanvy::kLearningAllowed,++receipt);
+      Check(!reply.confirm_learning&&reply.state.commit.empty()&&reply.state.candidates[0]==u8"世界",
+            "partial pinyin selection leaves the remaining syllables editable");
+      s=press(' ');
+      Check(s.commit==u8"你好世界","partial selection and space commit exactly one complete sentence");
+      engine.Clear();type("zhongguo");
+      reply=engine.Key('?',yanvy::kLearningAllowed,++receipt);
+      Check(reply.state.commit==u8"中国？"&&!reply.confirm_learning,"typed punctuation does not become part of a learned mapping");
+      engine.Clear();type("wojintianyoukong");
+      reply=engine.Key(' ',yanvy::kLearningAllowed,++receipt);
+      Check(reply.confirm_learning,"staged repeat from ordinary editing");
+      engine.Clear();
+      Check(!engine.Confirm(receipt)&&data.Suggest(1,"wojintianyoukong")[0].count==1,"focus clearing discards unacknowledged learning");
       engine.Clear();type("zhongguo");
       HANDLE held=CreateMutexW(nullptr,TRUE,(L"Global\\YANVY.LocalLearning."+yanvy::UserSid()).c_str());
-      auto start=std::chrono::steady_clock::now();s=engine.Key(' ',yanvy::kLearningAllowed);auto elapsed=std::chrono::steady_clock::now()-start;
+      auto start=std::chrono::steady_clock::now();s=press(' ');auto elapsed=std::chrono::steady_clock::now()-start;
       ReleaseMutex(held);CloseHandle(held);
       Check(!s.commit.empty()&&elapsed<std::chrono::milliseconds(300),"busy disk writer never blocks a commit");
       Check(engine.FlushLearning(),"queued selection persists after writer unlock");

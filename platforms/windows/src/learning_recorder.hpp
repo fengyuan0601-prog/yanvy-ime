@@ -13,9 +13,9 @@ class LearningRecorder {
  public:
   explicit LearningRecorder(std::filesystem::path root):root_(std::move(root)){}
   ~LearningRecorder(){ {std::lock_guard<std::mutex> lock(mutex_);stop_=true;}wake_.notify_all();if(worker_.joinable())worker_.join();}
-  void Remember(uint32_t schema,const std::string& code,const std::string& text){
+  void Remember(uint32_t schema,const std::string& code,const std::string& text,const std::wstring& revision){
     if(!LocalLearning::Code(code)||!LocalLearning::Text(text,false))return;
-    Pending value{schema,code,text,LearningRevision(root_)};
+    Pending value{schema,code,text,revision};
     {std::lock_guard<std::mutex> lock(mutex_);if(queue_.size()>=64)return;
       if(!worker_.joinable()){try{worker_=std::thread([this]{Run();});}catch(...){return;}}
       queue_.push_back(std::move(value));}wake_.notify_one();

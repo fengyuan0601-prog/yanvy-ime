@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Manual, synthetic-input acceptance host. This is an ordinary native RichEdit
-// control: no injected input, hooks, TSF mocks, profile changes or other windows.
-// Only a fixed successful test string can be persisted, on an explicit button
-// click, to a new explicitly supplied file. Unexpected input is never saved.
+// Synthetic-input acceptance host using an ordinary native RichEdit control.
+// Its self-test drives the fixture TIP with the real RichEdit TSF context.
+// It never sends input to another application. Reports use only fixed samples.
 #include <windows.h>
 #include <shellapi.h>
 #include <richedit.h>
@@ -14,11 +13,13 @@
 #include "text_host_fixture.hpp"
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr int save_id=101;
+constexpr UINT self_test_message=WM_APP+1;
 constexpr wchar_t expected[]=L"你好abc中国";
 HWND editor=nullptr,status=nullptr,save=nullptr,instructions=nullptr,diagnostics=nullptr;
 HFONT font=nullptr;
@@ -29,6 +30,62 @@ template<class Function>Function ResolveExport(HMODULE module,const char* name) 
 }
 class LocalTip {
  public:
+  HRESULT Mode(bool& open) const {
+    ComPtr<ITfCompartmentMgr> compartments;
+    ComPtr<ITfCompartment> mode;
+    HRESULT hr = manager_.As(&compartments);
+    if (SUCCEEDED(hr)) hr = compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &mode);
+    VARIANT current;
+    VariantInit(&current);
+    if (SUCCEEDED(hr)) hr = mode->GetValue(&current);
+    if (SUCCEEDED(hr)) {
+      if (current.vt == VT_I4) open = current.lVal != 0;
+      else if (current.vt == VT_EMPTY) open = true; // TIP's initial default
+      else hr = E_FAIL;
+    }
+    VariantClear(&current);
+    return hr;
+  }
+  yanvy::TextHostDiagnostics Counts() const {
+    using Snapshot = HRESULT(WINAPI*)(yanvy::TextHostDiagnostics*,DWORD);
+    yanvy::TextHostDiagnostics counts{};
+    if (auto get = ResolveExport<Snapshot>(module_,"YanvyGetTextHostDiagnostics")) get(&counts,sizeof(counts));
+    return counts;
+  }
+  bool Stroke(UINT vk, bool ctrl=false, bool shift=false) const {
+    using GetKeySink = HRESULT(WINAPI*)(ITfKeyEventSink**);
+    auto get_key_sink = ResolveExport<GetKeySink>(module_, "YanvyGetTextHostKeySink");
+    ComPtr<ITfKeyEventSink> keys;
+    ComPtr<ITfDocumentMgr> document;
+    ComPtr<ITfContext> context;
+    if (!get_key_sink || FAILED(get_key_sink(&keys)) ||
+        FAILED(manager_->GetFocus(&document)) || !document ||
+        FAILED(document->GetTop(&context)) || !context) return false;
+    struct Keyboard {
+      BYTE saved[256]{};
+      bool valid = GetKeyboardState(saved) != FALSE;
+      ~Keyboard() { if (valid) SetKeyboardState(saved); }
+    } keyboard;
+    if (!keyboard.valid) return false;
+    BYTE state[256]{};
+    if (ctrl) state[VK_CONTROL] = state[VK_LCONTROL] = 0x80;
+    if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    state[vk] = 0x80;
+    if (!SetKeyboardState(state)) return false;
+    const auto scan = LPARAM(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)) << 16;
+    // Dispatch exactly once after testing. If TSF leaves a printable key for
+    // the host, insert it only into this fixture's own focused RichEdit.
+    BOOL interested=FALSE, eaten=FALSE;
+    if (FAILED(keys->OnTestKeyDown(context.Get(), vk, scan|1, &interested)) ||
+        (interested && FAILED(keys->OnKeyDown(context.Get(), vk, scan|1, &eaten)))) return false;
+    if (!eaten && !ctrl && vk >= 'A' && vk <= 'Z' && GetFocus() == editor)
+      SendMessageW(editor, WM_CHAR, wchar_t(vk - 'A' + 'a'), scan|1);
+    state[vk] = 0;
+    SetKeyboardState(state);
+    BOOL released = FALSE;
+    keys->OnKeyUp(context.Get(), vk, scan|1|(LPARAM(1)<<30)|(LPARAM(1)<<31), &released);
+    return eaten != FALSE;
+  }
   std::wstring Describe() const {
     if(!module_||!manager_||!profiles_)return L"系统安装模式；未配置本地测试 DLL。";
     using Snapshot=HRESULT(WINAPI*)(yanvy::TextHostDiagnostics*,DWORD);
@@ -101,13 +158,87 @@ class LocalTip {
   ComPtr<ITfThreadMgr> manager_;ComPtr<ITfInputProcessorProfileMgr> profiles_;ComPtr<IClassFactory> factory_;
 };
 LocalTip* local_state=nullptr;
+bool self_test=false;
+int self_test_result=6;
+
+std::wstring EditorText() {
+  wchar_t text[257]{};
+  GetWindowTextW(editor, text, int(std::size(text)));
+  return text;
+}
+
+void CheckDailyInput(HWND window) {
+  std::ofstream report(output);
+  if (!report) { PostQuitMessage(6); return; }
+  auto check = [&](bool pass, const char* name) {
+    report << (pass ? "PASS " : "FAIL ") << name << "\n";
+    report.flush();
+    return pass;
+  };
+  const auto pump = [] {
+    // RichEdit can defer a write session until its key dispatch returns.
+    // Give its own queue the same chance to finish as during normal typing.
+    MSG message{};
+    for (int i=0; i<128 && PeekMessageW(&message,nullptr,0,0,PM_REMOVE); ++i) {
+      if (message.message == WM_QUIT) { PostQuitMessage(int(message.wParam)); return; }
+      TranslateMessage(&message);
+      DispatchMessageW(&message);
+    }
+  };
+  auto stroke = [&](UINT key, bool ctrl=false, bool shift=false) {
+    const bool handled = local_state->Stroke(key,ctrl,shift);
+    pump();
+    return handled;
+  };
+  auto text = [&](std::wstring_view keys) { for (auto key : keys) stroke(UINT(key)); };
+  bool open=false;
+  const bool focus = GetFocus() == editor;
+  bool ok = check(focus, "native RichEdit focused");
+  if (focus) {
+    if (SUCCEEDED(local_state->Mode(open)) && !open) stroke(VK_SPACE,true);
+    ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "Chinese mode selected through real TSF");
+    text(L"NIHAO");
+    const bool chose_first = stroke(VK_SPACE);
+    const auto first = EditorText();
+    const auto counts = local_state->Counts();
+    // The test data has an encrypted first candidate for the same code.
+    // Unattested host fields must still receive the complete built-in phrase.
+    const bool fallback = counts.scope_unavailable || counts.scope_restricted || counts.scope_deferred;
+    ok &= check(chose_first && (fallback ? first==L"你好" : counts.scope_ordinary && first==L"您好"),
+                fallback ? "unknown scope commits the built-in phrase without personal candidates"
+                         : "verified scope commits the stored personal phrase");
+    stroke(VK_SPACE,true);
+    ok &= check(SUCCEEDED(local_state->Mode(open)) && !open, "Ctrl+Space selects English");
+    text(L"ABC");
+    ok &= check(EditorText()==first+L"abc", "English letters reach RichEdit as typed");
+    stroke(VK_SPACE,true);
+    ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "Ctrl+Space returns to Chinese");
+    text(L"ZHONGGUO");
+    ok &= check(stroke(VK_SPACE) && EditorText()==first+L"abc中国", "Chinese input resumes in the same field");
+    text(L"WOJINTIANYOUKONX");
+    const bool backspace = stroke(VK_BACK);
+    text(L"G");
+    ok &= check(backspace && stroke(VK_SPACE) &&
+                EditorText()==first+L"abc中国我今天有空", "long sentence survives a correction before commit");
+    text(L"NIHAO");
+    ok &= check(stroke(VK_ESCAPE) && EditorText()==first+L"abc中国我今天有空",
+                "Escape discards only unfinished text");
+    ok &= check(stroke('1',false,true) && EditorText()==first+L"abc中国我今天有空！",
+                "shifted number-row exclamation uses Chinese punctuation");
+  }
+  self_test_result = ok ? 0 : 6;
+  SetWindowTextW(status, ok ? L"已通过合成输入验证。" : L"合成输入验证有失败项。");
+  // Keep this running window available for an up-to-date inspection.
+  SetWindowTextW(window,L"YANVY 原生输入验收结果 · 合成文本专用");
+}
+
 void Layout(HWND window) {
   RECT r{};GetClientRect(window,&r);
   const int width=(r.right>40?r.right-40:0);
-  MoveWindow(instructions,20,16,width,74,TRUE);
-  MoveWindow(editor,20,96,width,(r.bottom>265?r.bottom-265:0),TRUE);
+  MoveWindow(instructions,20,16,width,88,TRUE);
+  MoveWindow(editor,20,108,width,(r.bottom>278?r.bottom-278:0),TRUE);
   MoveWindow(save,20,r.bottom-155,250,36,TRUE);
-  MoveWindow(diagnostics,20,r.bottom-111,width,75,TRUE);
+  MoveWindow(diagnostics,20,r.bottom-111,width,86,TRUE);
   MoveWindow(status,20,r.bottom-32,width,30,TRUE);
 }
 void SaveResult() {
@@ -163,7 +294,8 @@ LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
     case WM_SETFOCUS: if(editor)SetFocus(editor);return 0;
     case WM_TIMER: if(local_state)SetWindowTextW(diagnostics,local_state->Describe().c_str());return 0;
     case WM_COMMAND: if(LOWORD(wp)==save_id&&HIWORD(wp)==BN_CLICKED){SaveResult();return 0;}break;
-    case WM_DESTROY: PostQuitMessage(0);return 0;
+    case self_test_message: CheckDailyInput(window);return 0;
+    case WM_DESTROY: PostQuitMessage(self_test ? self_test_result : 0);return 0;
   }
   return DefWindowProcW(window,message,wp,lp);
 }
@@ -179,11 +311,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     else if(flag==L"--local-tip"&&local_tip.empty())local_tip=args[i+1];
     else if(flag==L"--namespace"&&name_space.empty())name_space=args[i+1];
     else if(flag==L"--user-root"&&user_root.empty())user_root=args[i+1];
+    else if(flag==L"--self-test"&&std::wstring(args[i+1])==L"1")self_test=true;
     else {valid=false;break;}
   }
   LocalFree(args);
   if(!valid||!output.is_absolute()||output.lexically_normal()!=output||output.filename().empty())return 2;
   if(local_tip.empty()!=user_root.empty()||local_tip.empty()!=name_space.empty())return 2;
+  if(self_test&&(local_tip.empty()||std::filesystem::exists(output)))return 2;
   if(FAILED(OleInitialize(nullptr)))return 3;
   int result=5;
   {
@@ -210,12 +344,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
 #else
   const wchar_t title[]=L"YANVY 原生输入验收 · x86 · 合成文本专用";
 #endif
-  HWND window=CreateWindowW(klass.lpszClassName,title,WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,860,560,nullptr,nullptr,instance,nullptr);
+  HWND window=CreateWindowW(klass.lpszClassName,title,WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,860,580,nullptr,nullptr,instance,nullptr);
   result=5;
   if(window) {
     ShowWindow(window,show);UpdateWindow(window);SetFocus(editor);
+    if(self_test)PostMessageW(window,self_test_message,0,0);
     MSG message{};
     while((result=int(GetMessageW(&message,nullptr,0,0)))>0){TranslateMessage(&message);DispatchMessageW(&message);}
+    if(result==0)result=int(message.wParam);
   }
   if(font)DeleteObject(font);
   FreeLibrary(rich);

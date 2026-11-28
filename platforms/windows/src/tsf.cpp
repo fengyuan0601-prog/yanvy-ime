@@ -14,6 +14,7 @@
 #include <wrl/client.h>
 #include <atomic>
 #include <algorithm>
+#include <memory>
 #include <new>
 #ifdef YANVY_TSF_HOST_FIXTURE
 #include "text_host_fixture.hpp"
@@ -25,6 +26,7 @@ HINSTANCE module = nullptr;
 std::atomic<long> objects{0};
 #ifdef YANVY_TSF_HOST_FIXTURE
 yanvy::TextHostDiagnostics host_diagnostics;
+thread_local ITfKeyEventSink* host_key_sink = nullptr;
 #endif
 
 class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
@@ -93,6 +95,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     yanvy::StartBroker(yanvy::ModuleDir(module));
 #endif
 #ifdef YANVY_TSF_HOST_FIXTURE
+    host_key_sink = this;
     InterlockedIncrement(&host_diagnostics.activations);
 #endif
     return S_OK;
@@ -102,6 +105,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     DetachLanguageBar();
     if (!manager_) return S_OK;
 #ifdef YANVY_TSF_HOST_FIXTURE
+    if (host_key_sink == this) host_key_sink = nullptr;
     InterlockedIncrement(&host_diagnostics.deactivations);
 #endif
     if (mode_) { mode_->Detach(); mode_.Reset(); }
@@ -150,12 +154,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if(next.Get()!=context_.Get()){Cancel();BindContext(next.Get());}
     RefreshPreference();return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
+  HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM lp, BOOL* eaten) override {
 #ifdef YANVY_TSF_HOST_FIXTURE
     InterlockedIncrement(&host_diagnostics.test_down);
 #endif
     if (!eaten) return E_POINTER;
-    *eaten = Interested(context,key); return S_OK;
+    *eaten = Interested(context,key,lp); return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM lp, BOOL* eaten) override {
 #ifdef YANVY_TSF_HOST_FIXTURE
@@ -163,7 +167,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
 #endif
     if (!eaten) return E_POINTER;
     *eaten = FALSE;
-    if (!Interested(context,key)) return S_OK;
+    if (!Interested(context,key,lp)) return S_OK;
     try {
       RefreshPreference();
       if (context_.Get() != context) { Cancel(); BindContext(context); }
@@ -174,20 +178,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         *eaten = TRUE; return S_OK;
       }
       if (key == VK_F12 && Down(VK_CONTROL) && Down(VK_SHIFT)) {
-        Cancel();if(schema_){last_pinyin_schema_=schema_;schema_=0;}else schema_=last_pinyin_schema_;
-        Show(true); *eaten = TRUE; return S_OK;
+        if (!(lp & (LPARAM(1) << 30))) SwitchScheme();
+        *eaten = TRUE; return S_OK;
       }
-      yanvy::Response state;
-      if (!EnsureFocus()) return S_OK;
-      auto q = Request(yanvy::Op::Key);
+      auto q = Request(yanvy::Op::Input);
       q.key = Translate(key, lp, q.modifiers);
-      if(GetPrivateProfileIntW(L"learning",L"enabled",0,(yanvy::PreferenceRoot(yanvy::ModuleDir(module))/L"settings.ini").c_str())==1&&
-          yanvy::CanLearnInContext(static_cast<ITfTextInputProcessorEx*>(this),context,client_))q.modifiers|=yanvy::kLearningAllowed;
-      if (!q.key || !yanvy::Call(q,state)) { Cancel(); return S_OK; }
-      if (!Apply(context,state)) { Cancel(); return S_OK; }
-      // An unhandled key can still finish a composition. Apply that edit
-      // before passing the original key on to the application.
-      *eaten = state.handled;
+      if (q.key) *eaten = HandleInput(context, q);
     } catch (...) { Cancel(); }
     return S_OK;
   }
@@ -255,8 +251,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode code, ITfContextView*) override {
+    if (context != context_.Get() || applying_) return S_OK;
     if (code == TF_LC_DESTROY) Cancel();
-    else if (code == TF_LC_CHANGE && composition_ && context == context_.Get()) Position();
+    else if (code == TF_LC_CHANGE && composition_) Position();
     return S_OK;
   }
 #ifdef YANVY_MODE_FIXTURE
@@ -322,6 +319,16 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     shortcut_held_ = physical;
     ToggleInputMode();
   }
+  void SwitchScheme() {
+    Cancel();
+    if (schema_) {
+      last_pinyin_schema_ = schema_;
+      schema_ = 0;
+    } else {
+      schema_ = last_pinyin_schema_;
+    }
+    Show(true);
+  }
   static bool Down(int vk) { return (GetKeyState(vk) & 0x8000) != 0; }
   bool Disabled(ITfContext* context) {
     if (!context) return true;
@@ -341,14 +348,21 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     return false;
   }
-  bool Interested(ITfContext* context, WPARAM key) {
+  bool Interested(ITfContext* context, WPARAM key, LPARAM lp) {
     if (!manager_ || Disabled(context)) return false;
     if (Down(VK_LWIN) || Down(VK_RWIN) || Down(VK_MENU)) return false;
     if (key == VK_SPACE && Down(VK_CONTROL) && !Down(VK_SHIFT)) return true;
     if (key == VK_F12 && Down(VK_CONTROL) && Down(VK_SHIFT)) return true;
     if (Down(VK_CONTROL) || ascii_) return false;
     if (key >= 'A' && key <= 'Z') return !(GetKeyState(VK_CAPITAL) & 1);
-    if (key >= VK_OEM_1 && key <= VK_OEM_8) return true;
+    if ((key >= VK_OEM_1 && key <= VK_OEM_8) || key == VK_OEM_102) return true;
+    // Some Chinese punctuation lives on the number row. Resolve the actual
+    // layout symbol, keeping ordinary numbers and the email @ key untouched.
+    if (key >= '0' && key <= '9' && Down(VK_SHIFT)) {
+      uint32_t modifiers = 0;
+      const auto symbol = Translate(key, lp, modifiers);
+      if (symbol == '!' || symbol == '(' || symbol == ')') return true;
+    }
     const bool pending = last_.input[0] || last_.preedit[0];
     if (!pending) return false;
     return (key >= '0' && key <= '9') || key == VK_SPACE || key == VK_RETURN ||
@@ -386,6 +400,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   }
   void RefreshPreference(){
     auto preferences=yanvy::PreferenceRoot(yanvy::ModuleDir(module));
+    learning_enabled_ = GetPrivateProfileIntW(L"learning", L"enabled", 0,
+        (preferences/L"settings.ini").c_str()) == 1;
     auto preference=yanvy::ReadSchemaPreference(preferences);
     auto revision=yanvy::ReadInputRevision(preferences);
     last_pinyin_schema_=yanvy::ReadPinyinSchemaPreference(preferences);
@@ -464,45 +480,131 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if (FAILED(hr)) return hr;
     hr = range->SetText(ec,0,text,LONG(wcslen(text)));
     if (FAILED(hr)) return hr;
-    range->Collapse(ec,cursor < 0 ? TF_ANCHOR_END : TF_ANCHOR_START);
-    if (cursor >= 0) { LONG moved=0; range->ShiftStart(ec,std::min<int>(cursor,int(wcslen(text))),&moved,nullptr); range->Collapse(ec,TF_ANCHOR_START); }
-    TF_SELECTION selection{range.Get(),{TF_AE_NONE,FALSE}};
-    return context->SetSelection(ec,1,&selection);
+    // The host has accepted the text. Failure to move its caret must not make
+    // the caller replay the keystroke or clear already-accepted text.
+    if (SUCCEEDED(range->Collapse(ec,TF_ANCHOR_END))) {
+      if (cursor >= 0) {
+        LONG moved = 0;
+        const LONG offset = LONG(std::clamp(cursor, 0, int(wcslen(text)))) - LONG(wcslen(text));
+        if (SUCCEEDED(range->ShiftStart(ec, offset, &moved, nullptr))) range->Collapse(ec,TF_ANCHOR_START);
+      }
+      TF_SELECTION selection{range.Get(),{TF_AE_NONE,FALSE}};
+      context->SetSelection(ec,1,&selection);
+    }
+    return S_OK;
   }
-  bool Apply(ITfContext* context, yanvy::Response state) {
-    const auto generation = generation_;
-    const auto revision = ++snapshot_revision_;
+  uint64_t CacheState(const yanvy::Response& state) {
     // Keystroke decisions follow the newest accepted engine response. An
     // older queued document edit must not roll this snapshot backwards.
     last_ = state;
     SecureZeroMemory(last_.commit,sizeof(last_.commit));
+    return ++snapshot_revision_;
+  }
+  HRESULT WriteResponse(ITfContext* context, const yanvy::Response& state, TfEditCookie ec,
+                        uint64_t revision, bool& wrote_commit) {
+    struct Reset { bool& flag; bool previous; ~Reset(){ flag=previous; } } reset{applying_,applying_};
+    applying_ = true;
+    HRESULT result = S_OK;
+    if (state.commit[0]) {
+      if (!composition_) result = StartComposition(context, ec);
+      if (SUCCEEDED(result)) result = SetText(context, ec, state.commit);
+      if (FAILED(result)) return result;
+      wrote_commit = true;
+      auto finished = std::move(composition_);
+      if (!finished) return E_FAIL;
+      result = finished->EndComposition(ec);
+      if (FAILED(result)) return result;
+    }
+    if (state.preedit[0] || state.input[0]) {
+      if (!composition_) result = StartComposition(context,ec);
+      if (SUCCEEDED(result)) result = SetText(context,ec,state.preedit[0] ? state.preedit : state.input,int(state.cursor));
+    } else if (composition_) {
+      auto finished = std::move(composition_);
+      ComPtr<ITfRange> range;
+      if (SUCCEEDED(finished->GetRange(&range))) range->SetText(ec,0,L"",0);
+      result = finished->EndComposition(ec);
+    }
+    if (SUCCEEDED(result) && revision == snapshot_revision_) Position(ec);
+    return result;
+  }
+  bool Apply(ITfContext* context, yanvy::Response state, bool& wrote_commit) {
+    const auto generation = generation_;
+    const auto revision = CacheState(state);
     ComPtr<ITfContext> target(context);
-    HRESULT hr = Edit(context,[this,target,state,generation,revision](TfEditCookie ec) {
+    // The edit may outlive the key callback. Its result belongs to this
+    // allocation, while a synchronous caller can still see a partial write.
+    auto written = std::make_shared<bool>(false);
+    const HRESULT hr = Edit(context,[this,target,state,generation,revision,written](TfEditCookie ec) {
       if (generation != generation_ || target.Get() != context_.Get()) return S_OK;
-      applying_ = true;
-      struct Reset { bool& flag; ~Reset(){ flag=false; } } reset{applying_};
-      HRESULT result = S_OK;
-      if (state.commit[0]) {
-        if (!composition_) result = StartComposition(target.Get(),ec);
-        if (SUCCEEDED(result)) result = SetText(target.Get(),ec,state.commit);
-        if (FAILED(result)) return result;
-        auto finished = composition_; composition_.Reset();
-        result = finished->EndComposition(ec);
-        if (FAILED(result)) return result;
-      }
-      if (state.preedit[0] || state.input[0]) {
-        if (!composition_) result = StartComposition(target.Get(),ec);
-        if (SUCCEEDED(result)) result = SetText(target.Get(),ec,state.preedit[0] ? state.preedit : state.input,int(state.cursor));
-      } else if (composition_) {
-        auto finished = composition_;
-        ComPtr<ITfRange> range;
-        if (SUCCEEDED(finished->GetRange(&range))) range->SetText(ec,0,L"",0);
-        composition_.Reset(); result = finished->EndComposition(ec);
-      }
-      if (SUCCEEDED(result) && revision == snapshot_revision_) Position(ec);
-      return result;
+      return WriteResponse(target.Get(), state, ec, revision, *written);
     });
+    wrote_commit = *written;
     return SUCCEEDED(hr);
+  }
+  bool HandleInput(ITfContext* context, yanvy::Request request) {
+    if (!EnsureFocus()) return false;
+    if (learning_enabled_ && !edit_order_.pending) {
+      bool handled = false;
+      bool wrote_commit = false;
+      auto edit = new(std::nothrow) EditSession(static_cast<ITfTextInputProcessorEx*>(this), context,
+          edit_order_, [this,context,request,&handled,&wrote_commit](TfEditCookie ec) mutable {
+        uint16_t receipt = 0;
+        const auto scope = yanvy::ReadLearningScope(context, ec);
+#ifdef YANVY_TSF_HOST_FIXTURE
+        switch (scope) {
+          case yanvy::LearningScope::Ordinary: InterlockedIncrement(&host_diagnostics.scope_ordinary); break;
+          case yanvy::LearningScope::Unavailable: InterlockedIncrement(&host_diagnostics.scope_unavailable); break;
+          case yanvy::LearningScope::Restricted: InterlockedIncrement(&host_diagnostics.scope_restricted); break;
+        }
+#endif
+        if (scope == yanvy::LearningScope::Ordinary) {
+          if (!++next_receipt_) ++next_receipt_;
+          receipt = next_receipt_;
+          request.key |= uint32_t(receipt) << 16;
+          request.modifiers |= yanvy::kLearningAllowed;
+        }
+        yanvy::Response state;
+        if (!yanvy::Call(request, state)) return E_FAIL;
+        handled = state.handled != 0;
+        const auto revision = CacheState(state);
+        const HRESULT result = WriteResponse(context, state, ec, revision, wrote_commit);
+        if (SUCCEEDED(result) && wrote_commit && (state.ok & yanvy::kConfirmLearning) &&
+            IsEqualGUID(request.owner, owner_) && context == context_.Get()) {
+          request.op = yanvy::Op::ConfirmCommit;
+          request.key = receipt;
+          request.modifiers = 0;
+          yanvy::Response reply;
+          // A failed acknowledgement can only skip a learning sample.
+          yanvy::Call(request, reply, 2, 30);
+        }
+        return result;
+      });
+      if (edit) {
+        HRESULT outcome = E_FAIL;
+        const HRESULT invoked = context->RequestEditSession(client_, edit, TF_ES_SYNC|TF_ES_READWRITE, &outcome);
+        const bool attempted = edit->Invoked();
+        edit->Release();
+        if (attempted) {
+          if (FAILED(invoked) || FAILED(outcome)) {
+            Cancel();
+            return wrote_commit;
+          }
+          return handled;
+        }
+      }
+    }
+#ifdef YANVY_TSF_HOST_FIXTURE
+    if (learning_enabled_) InterlockedIncrement(&host_diagnostics.scope_deferred);
+#endif
+    // Hosts that defer edits still get ordinary Rime input and correction.
+    // A deferred key has no scope attestation or learning receipt.
+    yanvy::Response state;
+    bool wrote_commit = false;
+    if (!yanvy::Call(request, state) || !Apply(context, state, wrote_commit)) {
+      Cancel();
+      return wrote_commit;
+    }
+    return state.handled != 0;
   }
   void Position(TfEditCookie ec) {
     if (!context_) return;
@@ -510,11 +612,11 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     ComPtr<ITfContextView> view;
     ComPtr<ITfRange> range;
     if (FAILED(context_->GetActiveView(&view))) { candidates_.Hide(); return; }
-    if (composition_) composition_->GetRange(&range);
-    if (!range) {
-      TF_SELECTION selection{}; ULONG fetched=0;
-      if (SUCCEEDED(context_->GetSelection(ec,TF_DEFAULT_SELECTION,1,&selection,&fetched)) && fetched) range.Attach(selection.range);
-    }
+    TF_SELECTION selection{};
+    ULONG fetched = 0;
+    if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) && fetched)
+      range.Attach(selection.range);
+    if (!range && composition_) composition_->GetRange(&range);
     if (range) {
       range->Collapse(ec,TF_ANCHOR_START);
       RECT caret{}; BOOL clipped=FALSE;
@@ -539,18 +641,18 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         MapWindowPoints(info.hwndCaret,nullptr,reinterpret_cast<POINT*>(&caret_),2);
       } else { candidates_.Hide(); return; }
     }
-    candidates_.Update(module,yanvy::ModuleDir(module),last_,schema_,ascii_,caret_,transient,[this](int index) {
-      if (!context_ || !active_) return;
-      RefreshPreference();if(!active_)return;
+    candidates_.Update(module,yanvy::ModuleDir(module),last_,schema_,ascii_,caret_,transient,
+        [this,generation=generation_,revision=snapshot_revision_](int index) {
+      if (!context_ || !active_ || generation != generation_ || revision != snapshot_revision_) return;
+      RefreshPreference();
+      if (!active_) return;
       ComPtr<ITfContextView> view; HWND window=nullptr;
       if (FAILED(context_->GetActiveView(&view)) || FAILED(view->GetWnd(&window)) ||
           GetAncestor(window,GA_ROOT) != GetForegroundWindow()) { Cancel(); return; }
-      auto q = Request(yanvy::Op::Key); q.key = index==9?'0':uint32_t('1'+index);
-      if(GetPrivateProfileIntW(L"learning",L"enabled",0,(yanvy::PreferenceRoot(yanvy::ModuleDir(module))/L"settings.ini").c_str())==1&&
-          yanvy::CanLearnInContext(static_cast<ITfTextInputProcessorEx*>(this),context_.Get(),client_))q.modifiers|=yanvy::kLearningAllowed;
-      yanvy::Response r;
-      if (!yanvy::Call(q,r) || !Apply(context_.Get(),r)) Cancel();
-    },[this]{Cancel();if(schema_){last_pinyin_schema_=schema_;schema_=0;}else schema_=last_pinyin_schema_;Show(true);});
+      auto q = Request(yanvy::Op::Select);
+      q.key = uint32_t(index);
+      try { HandleInput(context_.Get(), q); } catch (...) { Cancel(); }
+    },[this]{ SwitchScheme(); });
   }
   LONG refs_ = 1;
   TfClientId client_ = TF_CLIENTID_NULL;
@@ -567,6 +669,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   EditSessionOrder edit_order_;
   uint32_t schema_=1,preferred_schema_=1,last_pinyin_schema_=1;
   std::wstring preference_revision_;
+  uint16_t next_receipt_ = 0;
+  bool learning_enabled_ = false;
   bool ascii_=false,active_=false,applying_=false,preserved_=false,preserved_release_=false,shortcut_held_=false;
   RECT caret_{};
   yanvy::Response last_{};
@@ -607,6 +711,13 @@ STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
 }
 STDAPI DllCanUnloadNow() { return objects == 0 ? S_OK : S_FALSE; }
 #ifdef YANVY_TSF_HOST_FIXTURE
+extern "C" HRESULT WINAPI YanvyGetTextHostKeySink(ITfKeyEventSink** value) {
+  if (!value) return E_POINTER;
+  *value = host_key_sink;
+  if (!*value) return E_UNEXPECTED;
+  (*value)->AddRef();
+  return S_OK;
+}
 extern "C" HRESULT WINAPI YanvyGetTextHostDiagnostics(yanvy::TextHostDiagnostics* value,DWORD bytes) {
   if(!value||bytes!=sizeof(*value))return E_INVALIDARG;
   value->activations=InterlockedCompareExchange(&host_diagnostics.activations,0,0);
@@ -619,6 +730,10 @@ extern "C" HRESULT WINAPI YanvyGetTextHostDiagnostics(yanvy::TextHostDiagnostics
   value->document_focus=InterlockedCompareExchange(&host_diagnostics.document_focus,0,0);
   value->selection_cancel=InterlockedCompareExchange(&host_diagnostics.selection_cancel,0,0);
   value->broker_focus=InterlockedCompareExchange(&host_diagnostics.broker_focus,0,0);
+  value->scope_ordinary=InterlockedCompareExchange(&host_diagnostics.scope_ordinary,0,0);
+  value->scope_unavailable=InterlockedCompareExchange(&host_diagnostics.scope_unavailable,0,0);
+  value->scope_restricted=InterlockedCompareExchange(&host_diagnostics.scope_restricted,0,0);
+  value->scope_deferred=InterlockedCompareExchange(&host_diagnostics.scope_deferred,0,0);
   return S_OK;
 }
 extern "C" HRESULT WINAPI YanvyConfigureTextHost(const wchar_t* suffix,const wchar_t* user_root) {

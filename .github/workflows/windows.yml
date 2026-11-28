@@ -131,12 +131,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/stage_data.py --shared-dir build/windows/Release/data --user-dir build/windows/Release/profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $userProfile = (Join-Path (Resolve-Path build/windows).Path 'broker-user-profile')
+          $brokerFixtureUser = (Join-Path (Resolve-Path build/windows).Path 'broker-fixture-user')
+          New-Item -ItemType Directory -Path $brokerFixtureUser | Out-Null
+          @('[learning]','enabled=1') | Set-Content -LiteralPath (Join-Path $brokerFixtureUser 'settings.ini') -Encoding ascii
+          $userProfile = Join-Path $brokerFixtureUser 'profile'
           $testNamespace = [guid]::NewGuid().ToString('N')
           $server = Start-Process build/windows/Release/YANVY-Broker-Fixture.exe -ArgumentList '--serve-test',('"' + $userProfile + '"'),$testNamespace -WindowStyle Hidden -PassThru
           try {
             Start-Sleep -Seconds 5
-            python tests/test_windows_broker.py --root build/windows/Release --profile-dir $userProfile --report build/windows/broker-results.json --namespace $testNamespace
+            python tests/test_windows_broker.py --root build/windows/Release --profile-dir $userProfile --report build/windows/broker-results.json --namespace $testNamespace --check-learning
             $result = $LASTEXITCODE
           } finally {
             & build/windows/Release/YANVY-Broker-Fixture.exe --stop-test $testNamespace
