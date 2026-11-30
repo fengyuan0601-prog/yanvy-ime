@@ -1,5 +1,7 @@
 # Codex：发布现有工程，然后继续开发
 
+本文保留 2026-10-26 首次源码上传的步骤。后续正式版交付执行 [正式版发布流程](GITHUB-PUBLISH.md#正式版发布流程)。
+
 用户已授权将言舟 · YANVY 开源发布到自己创建的公开仓库：
 
 https://github.com/fengyuan0601-prog/yanvy-ime

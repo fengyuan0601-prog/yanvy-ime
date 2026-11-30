@@ -1,5 +1,16 @@
 # GitHub 发布与维护
 
+## 正式版发布流程
+
+每次正式版验收完成后，在同一次交付中同步更新 `main` 和 [GitHub Releases](https://github.com/fengyuan0601-prog/yanvy-ime/releases)。该流程适用于初次正式版和每次正式修复或功能更新。
+
+1. 核对 `version.json`、发行构建的 Git 提交、安装包和完整对应源码。记录安装与升级验证范围，确认该提交的实际 Actions 结果。
+2. 沿用现有历史，将发行构建提交同步到 `main`。`v<版本号>` 标签必须指向实际构建提交，保留已有提交和标签。
+3. 在 GitHub Releases 准备草稿并上传安装包、完整对应源码、`SHA256SUMS.txt`、构建信息和验收记录。说明支持的平台、主要改动、验证范围和代码签名状态。确认文件和校验值后公开为正式版。
+4. 从公开发行页确认标签与源码提交，检查安装包的下载和 SHA-256，并把发行链接和验证结果纳入本地维护记录。
+
+## 首次开源发布记录
+
 日期：2026-10-26。维护者已创建公开的[官方仓库](https://github.com/fengyuan0601-prog/yanvy-ime)，默认分支为 `main`，当前进入 `0.1.0-dev` 首批源码上传阶段。远程内容和CI结果分别以仓库实际提交与 [Actions运行记录](https://github.com/fengyuan0601-prog/yanvy-ime/actions) 为准，不预先声称上传完成或CI通过。
 
 ## 官方仓库
@@ -13,7 +24,7 @@
 
 名称是当前开发方案；同名初筛与未完成的核查见 [NAMING.md](NAMING.md)。
 
-## 本次上传检查结果
+## 首次上传准备阶段的检查结果
 
 ChatGPT 的 GitHub 连接已确认仓库存在、公开、默认分支为 `main`。尝试创建首个 `.gitattributes` 文件时，GitHub 返回 `403: Resource not accessible by integration`；这次请求没有成功产生远程提交。当前环境没有已认证的 Git CLI 写入通道。
 
