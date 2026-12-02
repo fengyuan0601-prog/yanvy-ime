@@ -410,8 +410,14 @@ Section "言舟 Windows 输入法"
         ; restoration is rejected retain both versions for a deliberate repair.
         ClearErrors
         ${If} $PreviousKey != "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
-          DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+          EnumRegValue $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" 0
+          ${If} $0 != ""
+            ClearErrors
+            DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+            IfErrors rollback_incomplete
+          ${EndIf}
         ${EndIf}
+        ClearErrors
         WriteRegStr HKLM "$PreviousKey" "InstallLocation" "$PreviousDir"
         WriteRegStr HKLM "$PreviousKey" "DisplayVersion" "$PreviousVersion"
         WriteRegStr HKLM "$PreviousKey" "DisplayName" "言舟 · YANVY $PreviousVersion"

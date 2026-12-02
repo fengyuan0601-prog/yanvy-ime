@@ -25,7 +25,8 @@ int wmain(int argc,wchar_t** argv) {
         Microsoft::WRL::ComPtr<ITfDisplayAttributeProvider> provider;
         Microsoft::WRL::ComPtr<ITfDisplayAttributeInfo> attribute;
         TF_DISPLAYATTRIBUTE style{};
-        if (SUCCEEDED(service.As(&keys)) && SUCCEEDED(service.As(&provider)) &&
+        if (SUCCEEDED(service.As(&keys)) &&
+            SUCCEEDED(service->QueryInterface(IID_ITfDisplayAttributeProvider,reinterpret_cast<void**>(provider.GetAddressOf()))) &&
             SUCCEEDED(provider->GetDisplayAttributeInfo(yanvy::kPreeditAttribute,attribute.GetAddressOf())) &&
             SUCCEEDED(attribute->GetAttributeInfo(&style)) &&
             style.lsStyle==TF_LS_SOLID && style.bAttr==TF_ATTR_INPUT) result=0;

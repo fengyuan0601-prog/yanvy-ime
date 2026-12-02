@@ -8,13 +8,11 @@
 
 ## 当前阶段
 
-系统搜索与 AppContainer 应用属于待验收范围。Windows 11 桌面需要提供普通用户令牌，安装包的支持范围见 [使用说明](platforms/windows/TESTING.txt)。
-
 **Windows 11 x64 正式版 0.2.0**
 
 [下载 0.2.0 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.0/YANVY-0.2.0-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.0)
 
-0.2.0 支持本地词频、整句记忆和手动短语。个人候选暂时不可用时，言舟保留待上屏的编码。应用确认上屏后才学习词句，默认关闭，数据在本机加密保存。使用方法及范围见 [本地词句学习](docs/LOCAL-LEARNING.md)。
+0.2.0 支持本地词频、整句记忆和手动短语。应用确认上屏后才学习词句，默认关闭，数据在本机加密保存。使用方法及范围见 [本地词句学习](docs/LOCAL-LEARNING.md)。
 
 **上一正式版 0.1.6 的安装权限修复。** [0.1.6 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.1.6/YANVY-0.1.6-windows-x64-setup.exe) · [对应源码、校验与验证摘要](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.1.6)。处理意外继承管理员权限的启动环境，补充明确的阶段、进程/桌面权限与 UAC 本机诊断。发行源码的 Windows/Linux Actions 已实际通过，本机最终包窗口与词库准备、同包重用、安全清理通过。另一台设备的具体权限来源与安装结果仍待确认；关闭 UAC 的全管理员桌面无法提供普通用户环境，软件会在写入前说明限制。见 [安装修复记录](docs/INSTALLER-0.1.6.md)。
 
@@ -109,6 +107,10 @@ quit
 ## Windows 使用与开发
 
 安装、输入方案、快捷键和卸载操作见 [使用说明](platforms/windows/TESTING.txt)。Windows 构建与验证范围见 [Windows 说明](platforms/windows/README.md)；历史首次源码发布与 Actions 记录见 [发布结果](docs/PUBLISH-RESULT.md)。下载时请以官方发行页的实际版本、哈希和验证说明为准。
+
+### 不支持的环境
+
+当前面向 Windows 11 x64 桌面应用。开始菜单搜索、系统设置搜索框和 AppContainer 应用可能由 Windows 限制第三方输入法。言舟需要启用 UAC 并可取得普通用户桌面令牌。使用内置 Administrator 或关闭 UAC 且无法取得该令牌的账户超出支持范围。未签名安装包可能触发 SmartScreen 提示。操作细节见随包使用说明。[Windows 使用说明](platforms/windows/TESTING.txt)
 
 ## 参与与维护
 
