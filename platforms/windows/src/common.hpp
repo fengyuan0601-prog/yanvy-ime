@@ -84,7 +84,9 @@ inline std::filesystem::path UserDataRoot() {
 #else
   static const auto root=[]{
     PWSTR local=nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))) return std::filesystem::path{};
+    // A newly loaded Windows profile may not have created LocalAppData yet.
+    // Writers validate the local path before explicitly creating directories.
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&local))) return std::filesystem::path{};
     auto path=std::filesystem::path(local)/L"YANVY";
     CoTaskMemFree(local);return PlainLocalPath(path)?path:std::filesystem::path{};
   }();

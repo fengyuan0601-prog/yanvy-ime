@@ -57,12 +57,15 @@ bool EnsureUserSettings(const std::filesystem::path& install,const std::filesyst
 
 }
 int ApplyInputScheme(const std::filesystem::path& install,const std::filesystem::path& user,uint32_t schema){
-  if(schema>=ime::kSchemaCount||!EnsureUserSettings(install,user))return 1;
+  if(schema>=ime::kSchemaCount)return ERROR_INVALID_PARAMETER;
+  if(user.empty())return ERROR_PATH_NOT_FOUND;
+  if(!PlainLocalPath(user))return ERROR_CANT_ACCESS_FILE;
+  if(!EnsureUserSettings(install,user))return ERROR_ACCESS_DENIED;
   Preferences value;value.display=ReadAppearance(user);value.schema=schema;
   value.pinyin=ReadPinyinSchemaPreference(user);value.double_schema=ReadDoubleSchemaPreference(user);
   value.learning=LearningEnabled(user);
   if(schema){value.pinyin=schema;if(schema>=2)value.double_schema=schema;}
-  return SavePreferences(user/L"settings.ini",value,true,LearningWrite::preserve)?0:1;
+  return SavePreferences(user/L"settings.ini",value,true,LearningWrite::preserve)?ERROR_SUCCESS:ERROR_WRITE_FAULT;
 }
 #ifdef YANVY_PHRASE_PREVIEW
 int PhrasePreview(HINSTANCE instance){
