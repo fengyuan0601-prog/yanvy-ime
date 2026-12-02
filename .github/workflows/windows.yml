@@ -147,7 +147,7 @@ jobs:
           }
           python tests/test_installer_paths.py --binary build/windows/Release/YANVY-Installer-Preview.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build/windows/Release/YANVY-Preferences-Fixture.exe build/windows/preferences-fixture
+          & build/windows/Release/YANVY-Preferences-Fixture.exe (Join-Path (Resolve-Path build/windows).Path 'preferences-fixture')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: COM ABI and broker isolation
         shell: pwsh
