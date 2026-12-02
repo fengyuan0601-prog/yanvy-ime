@@ -21,6 +21,9 @@ PINS={".":"295cb2ab68f89ee9d3237c7d4b8033bda3f3b635",
       "plugins/lua/thirdparty":"9c53b362229766a97b83683b9541c46679118a90",
       "plugins/octagram":"bd12863f45fbbd5c7db06d5ec8be8987b10253bf",
       "plugins/predict":"72e4d717e56c6542569c88b317700b3471164c42"}
+MINIMAL_SOURCES={path:revision for path,revision in PINS.items()
+                 if path!="deps/glog" and not path.startswith("plugins/")}
+BOOST_192_SHA256="57f2ded2390068a44d88748425067e01a8c285257a4d9611d04ade9d8ec68615"
 
 def head(repo):
     return subprocess.check_output(["git","rev-parse","HEAD"],cwd=repo,text=True).strip()
@@ -29,6 +32,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--librime-root",type=Path,required=True)
     p.add_argument("--boost-archive",type=Path,required=True)
+    p.add_argument("--rime-build",type=Path,help="Use the matching engine-build.json for a minimal DLL")
     p.add_argument("--temp-dir",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
@@ -36,10 +40,20 @@ def main():
     if subprocess.check_output(["git","status","--porcelain"],cwd=ROOT,text=True):
         raise SystemExit("Commit the reviewed project source first.")
     manifest=json.loads((ROOT/"third_party/windows-runtime/manifest.json").read_text(encoding="utf-8"))
-    assert hashlib.sha256(a.boost_archive.read_bytes()).hexdigest()==manifest["boost_source_sha256"]
+    pins=PINS
+    if a.rime_build:
+        engine=json.loads((a.rime_build/"engine-build.json").read_text(encoding="utf-8-sig"))
+        if engine["sources"]!=MINIMAL_SOURCES or engine["external_plugins"]!=[] or engine["boost_headers"]!="1.92.0":
+            raise SystemExit("Source archive inputs do not match the supported minimal Windows engine build.")
+        if hashlib.sha256((a.rime_build/"rime.dll").read_bytes()).hexdigest()!=engine["sha256"]:
+            raise SystemExit("Engine DLL digest differs from its build record.")
+        pins=MINIMAL_SOURCES
+        manifest={"engine_build":engine,"boost_source_sha256":BOOST_192_SHA256}
+    if hashlib.sha256(a.boost_archive.read_bytes()).hexdigest()!=manifest["boost_source_sha256"]:
+        raise SystemExit("Boost source archive digest mismatch.")
     commit=head(ROOT)
     components=[(ROOT,"yanvy-ime/",commit)]
-    for relative,expected in PINS.items():
+    for relative,expected in pins.items():
         repo=a.librime_root/relative
         assert head(repo)==expected,(relative,"source revision mismatch")
         prefix="librime/"+(relative.strip("./")+"/" if relative!="." else "")
@@ -63,19 +77,21 @@ def main():
             records={"version":VERSION,"yanvy_commit":commit,"rime_sdk":manifest,
                      "components":[{"path":prefix,"commit":revision} for _,prefix,revision in components]}
             out.writestr("SOURCE-MANIFEST.json",json.dumps(records,indent=2)+"\n")
+            rebuild=(
+                "librime/ contains Rime 1.10.0 and the four pinned dependencies built into the DLL.\n"
+                "dependencies/ contains the Boost 1.92.0 source archive for the recorded UCRT64 build.\n"
+                "See yanvy-ime/scripts/build_windows_rime.ps1 for the checked-out build recipe.\n"
+                "Use the source revisions and compiler in SOURCE-MANIFEST.json.\n"
+                if a.rime_build else
+                "librime/ contains Rime 1.10.0, the SDK's optional plugins, Lua and pinned dependencies.\n"
+                "dependencies/ contains Boost 1.84.0. Use the upstream build.bat and the recorded plugins.\n")
             out.writestr("README-CORRESPONDING-SOURCE.txt",
                 f"YANVY {VERSION} Windows corresponding sources\n\n"
                 "Keep this source archive with the installer when redistributing.\n"
                 "yanvy-ime/ contains all committed platform, engine adapter, installer scripts,\n"
                 "data sources and original licenses. Its platform README gives build steps.\n"
-                "librime/ contains Rime 1.10.0, the SDK's three optional plugin sources,\n"
-                "Lua 5.4.6, and the pinned static dependency sources at their build paths.\n"
-                "dependencies/ contains upstream Boost 1.84.0; extract it and set BOOST_ROOT\n"
-                "when rebuilding librime with the included upstream build.bat and CMake files.\n"
-                "Use the same RIME_PLUGINS listed in version-info / SOURCE-MANIFEST, or a\n"
-                "separately reviewed minimal engine; YANVY itself requests only default modules.\n"
-                "The original SDK was upstream's Windows clang build. Compiler/SDK versions\n"
-                "may change binary bytes: bit-for-bit reproducibility is not claimed.\n"
+                +rebuild+
+                "Compiler and SDK versions may change binary bytes.\n"
                 "All components retain their own notices and licenses.\n")
     with zipfile.ZipFile(a.output) as archive:
         assert archive.testzip() is None
