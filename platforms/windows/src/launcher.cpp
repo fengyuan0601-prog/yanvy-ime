@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Unelevated public UI; explicit runas worker; protected extraction.
+#include "install_registry.hpp"
 #include "installer_ui.hpp"
 #include <shellapi.h>
 #include <sddl.h>
@@ -9,6 +10,7 @@
 #include "package_integrity.hpp"
 #include "installer_transaction.hpp"
 #include "installer_startup.hpp"
+#include "file_lease.hpp"
 
 namespace {
 #ifndef YANVY_PREVIEW_ONLY
@@ -19,10 +21,9 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   if(uninstall&&(target!=yanvy::ModuleDir()||FAILED(yanvy::ValidateMachineRuntime(target))))return 41;
   const auto machine=uninstall?target:yanvy::MachineRuntimeRoot(yanvy::kVersion);
   if(!uninstall&&FAILED(yanvy::PrepareMachineRuntime(machine)))return 41;
-  HANDLE lock=CreateMutexW(nullptr,FALSE,L"Global\\YANVY.Setup.Transaction");
-  DWORD lock_error=GetLastError();
-  if(!lock||lock_error==ERROR_ALREADY_EXISTS){if(lock)CloseHandle(lock);return ERROR_BUSY;}
-  struct Release { HANDLE handle;~Release(){CloseHandle(handle);} } release{lock};
+  yanvy::FileLease transaction;
+  const DWORD locked=transaction.Acquire(yanvy::MachineStoreRoot().parent_path()/L"YANVY-Transaction.lock");
+  if(locked)return int(locked);
   // This flag is set only by this worker after comparing the existing runtime
   // with the manifest embedded in THIS installer, never its BUILD-INFO.json.
   if(!SetEnvironmentVariableW(L"YANVY_REPAIR_VERIFIED",L"0"))return 40;
@@ -96,13 +97,16 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
 int DataWorker(HINSTANCE instance,const std::filesystem::path& target,bool cleanup){
   if(const DWORD permission=yanvy::InstallerUserPermission())return int(permission);
   if(!yanvy::ValidInstallPath(target))return 10;
-  yanvy::InstallerTransaction cleanup_transaction;
+  yanvy::FileLease cleanup_transaction;
   if(cleanup){
     // Even a directly invoked cleanup worker must not remove data committed by
     // another setup. Hold the machine transaction marker across check/delete.
-    const DWORD locked=cleanup_transaction.Acquire(L"Global\\YANVY.Setup.Transaction");if(locked)return int(locked);
+    const auto store=yanvy::MachineStoreRoot();
+    if(store.empty())return ERROR_ACCESS_DENIED;
+    const DWORD locked=cleanup_transaction.Acquire(store.parent_path()/L"YANVY-Transaction.lock",false);
+    if(locked&&locked!=ERROR_FILE_NOT_FOUND&&locked!=ERROR_PATH_NOT_FOUND)return int(locked);
     wchar_t registered[32768]{};DWORD length=sizeof(registered);
-    const LSTATUS read=RegGetValueW(HKEY_LOCAL_MACHINE,L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YANVY-dev",L"InstallLocation",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,nullptr,registered,&length);
+    const LSTATUS read=yanvy::ReadInstallLocation(registered,length);
     if(read==ERROR_SUCCESS){
       const auto runtime=std::filesystem::path(registered);
       if(FAILED(yanvy::ValidateMachineRuntime(runtime)))return ERROR_ACCESS_DENIED;

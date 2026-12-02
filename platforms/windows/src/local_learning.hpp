@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 #include "common.hpp"
+#include "file_lease.hpp"
 #include <wincrypt.h>
 #include <aclapi.h>
 #include <algorithm>
@@ -61,6 +62,7 @@ class LocalLearning {
   }
   bool Remember(uint32_t schema,const std::string& code,const std::string& text,bool manual=false,const std::wstring* revision=nullptr) {
     if(schema>=ime::kSchemaCount||!Code(code)||!Text(text,manual))return false;
+    if(manual&&schema==0&&(code.size()>4||code.find_first_not_of("abcdefghijklmnopqrstuvwxyz")!=std::string::npos))return false;
     return Transaction([&]{
       uint64_t newest=0;for(const auto& e:entries_)newest=std::max(newest,e.order);
       for(auto& e:entries_)if(e.schema==schema&&e.code==code&&e.text==text){
@@ -95,15 +97,12 @@ class LocalLearning {
   }
  private:
   struct Guard {
-    HANDLE mutex=nullptr;
+    FileLease lease;
     explicit Guard(const std::filesystem::path& root,DWORD timeout=2000){
-      // Per-user serialization also covers simultaneous desktop sessions.
-      (void)root;mutex=CreateMutexW(nullptr,FALSE,(L"Global\\YANVY.LocalLearning."+UserSid()).c_str());
-      if(!mutex)throw std::runtime_error("Cannot lock local learning.");
-      DWORD result=WaitForSingleObject(mutex,timeout);
-      if(result!=WAIT_OBJECT_0&&result!=WAIT_ABANDONED){CloseHandle(mutex);mutex=nullptr;if(timeout)throw std::runtime_error("Local learning is busy.");}
+      if((root.empty()||!PlainLocalPath(root)||
+          lease.Acquire(root/L"learning.lock",true,timeout)!=ERROR_SUCCESS)&&timeout)
+        throw std::runtime_error("Cannot lock local learning.");
     }
-    ~Guard(){if(mutex){ReleaseMutex(mutex);CloseHandle(mutex);}}
   };
   void CheckPath()const{
     if(root_.empty()||!PlainLocalPath(File()))throw std::runtime_error("Invalid local learning path.");
@@ -152,7 +151,7 @@ class LocalLearning {
     const uint64_t id=(uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow;
     // Atomic replacements may have identical last-write times on fast disks.
     // File identity must participate or a running reader can keep stale words.
-    if(!loaded_||id!=file_id_||volume_!=info.dwVolumeSerialNumber||CompareFileTime(&stamp_,&info.ftLastWriteTime)!=0){Guard lock(root_,0);if(lock.mutex)Load();}
+    if(!loaded_||id!=file_id_||volume_!=info.dwVolumeSerialNumber||CompareFileTime(&stamp_,&info.ftLastWriteTime)!=0){Guard lock(root_,0);if(lock.lease)Load();}
   }
   void Save(){
     CheckPath();std::error_code error;std::filesystem::create_directories(Directory(),error);if(error)throw std::runtime_error("Cannot create local learning directory.");

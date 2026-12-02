@@ -3,11 +3,11 @@
   "commit": "9cc96e20dc71b80876b12f689bb5863c76c2a7ed",
   "files_sha256": {
     "include/KeyEvent.h": "7c3db9b8efcd02aac86eeab21cc27d8a7c810f50d7c7b5e54b7cdde62437b652",
-    "WeaselTSF/Composition.cpp": "74901a988f0e384da1efc0fcb43990efa2a69b9914bf352f52040e9e27cfb843",
-    "WeaselTSF/EditSession.h": "7d3018998d5fa7ef9c7c8a336c7f7e158eac6f38e0e8bd862cd09ff8febf0efe",
-    "WeaselTSF/KeyEvent.cpp": "24bb1a75af19ec7d2eaefa521284557e1c80042868699a151b8c3ff165086d22",
-    "WeaselTSF/Register.cpp": "17cf901d802797d1826e377dbcc609ebede78750b71f465df7f6a164805e3341",
-    "WeaselTSF/TextEditSink.cpp": "8fff8fb1d512d685ebd3bcc8f95b01fee321bf5cd23871b2287f06595d8be0fa",
-    "WeaselTSF/ThreadMgrEventSink.cpp": "1bcecae0d06e5effc888fbe29444205d363daa1ae604e06ce57d71c5ebd44e67"
+    "WeaselTSF/Composition.cpp": "a97367362f326d3194c66769d47288959726db1ba5d18fed56352c8a0b0974fd",
+    "WeaselTSF/EditSession.h": "558a21b13929ee4cdb74feff501755d6d7f37aaf2b81380dff57e5ebffac5788",
+    "WeaselTSF/KeyEvent.cpp": "eb1c22d798dc774d15f2bb7539020d87030bf48cd626849b37eb8f8b5f37f140",
+    "WeaselTSF/Register.cpp": "5026a35cf86c2fdc0be5f81ec356b582cf9a890ba0bcd41f84e7df0512efc843",
+    "WeaselTSF/TextEditSink.cpp": "4db9d6a1999a12570d63b0f2a4df5045cec74a0b9d146d54b91c8aab55bce552",
+    "WeaselTSF/ThreadMgrEventSink.cpp": "85e97864e40cdfeedaad9d97b0380c9e0f6025c5104b2b1e005f3e3bb8494eee"
   }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Registration sequence adapted from WeaselTSF/Register.cpp; see provenance.
 #include "common.hpp"
+#include "install_registry.hpp"
 #include "ids.hpp"
 #include <msctf.h>
 #include "msctf_compat.hpp"
@@ -15,7 +16,7 @@
 
 using Microsoft::WRL::ComPtr;
 namespace {
-const GUID* const categories[] = { &GUID_TFCAT_TIP_KEYBOARD, &yanvy::kCategorySystraySupport };
+const GUID* const categories[] = { &GUID_TFCAT_TIP_KEYBOARD, &yanvy::kCategorySystraySupport, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER };
 template<class Function> Function LoadProcedure(HMODULE module,const char* name) {
   const auto address=GetProcAddress(module,name);Function result=nullptr;
   static_assert(sizeof(result)==sizeof(address));
@@ -110,8 +111,16 @@ struct RegistrationInstall {
   ComPtr<ITfInputProcessorProfiles> profiles;
   if(SUCCEEDED(hr))hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles));
   if(SUCCEEDED(hr))hr=profiles->EnableLanguageProfile(yanvy::kService,yanvy::kLanguage,yanvy::kProfile,TRUE);
-  if(SUCCEEDED(hr))hr=SetString(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",L"YANVY-dev",
+  if(SUCCEEDED(hr))hr=SetString(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",L"YANVY",
       L"\""+(yanvy::ModuleDir()/L"YANVY-Server.exe").wstring()+L"\" --serve");
+  if(SUCCEEDED(hr)){
+    HKEY run=nullptr;
+    const auto opened=RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&run);
+    if(opened==ERROR_SUCCESS){
+      const auto removed=yanvy::RemoveRunEntry(run,L"YANVY-dev");
+      RegCloseKey(run);if(removed!=ERROR_SUCCESS)hr=HRESULT_FROM_WIN32(removed);
+    }else hr=HRESULT_FROM_WIN32(opened);
+  }
   return hr;
 }
 HRESULT FindGuid(IEnumGUID* list, REFGUID expected, bool& found) {
@@ -188,7 +197,8 @@ struct RegistrationRemoval {
     HKEY run = nullptr;
     LSTATUS error = RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&run);
     if (error != ERROR_SUCCESS) return RemovalResult(error);
-    error = RegDeleteValueW(run,L"YANVY-dev");
+    error=yanvy::RemoveRunEntry(run,L"YANVY");
+    const auto legacy=yanvy::RemoveRunEntry(run,L"YANVY-dev");if(error==ERROR_SUCCESS)error=legacy;
     RegCloseKey(run);
     return RemovalResult(error);
   }
@@ -311,7 +321,7 @@ int wmain(int argc, wchar_t** argv) {
     if(SUCCEEDED(hr))hr=profiles->IsEnabledLanguageProfile(yanvy::kService,yanvy::kLanguage,yanvy::kProfile,&enabled);
     wchar_t startup[32768]{};DWORD bytes=sizeof(startup);
     const auto expected=L"\""+(yanvy::ModuleDir()/L"YANVY-Server.exe").wstring()+L"\" --serve";
-    const bool correct_startup=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",L"YANVY-dev",
+    const bool correct_startup=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",L"YANVY",
         RRF_RT_REG_SZ,nullptr,startup,&bytes)==ERROR_SUCCESS&&expected==startup;
     std::cout<<"profile_enabled="<<(enabled?"true":"false")<<'\n'
              <<"startup_matches_install="<<(correct_startup?"true":"false")<<'\n';

@@ -2,8 +2,8 @@
 #pragma once
 #include <windows.h>
 namespace yanvy {
-// New service identity allows an already-running host to instantiate this
-// implementation even when it still holds the old service's COM instance.
+// Preserve the 0.2.0 identity across compatible builds so Windows retains
+// the selected profile. Change identity only for an incompatible TSF ABI.
 inline constexpr GUID kService{0x8e3cd943,0x0c6d,0x4f53,{0x94,0x5d,0xa7,0x55,0x9a,0x92,0xc2,0x91}};
 inline constexpr GUID kPreviousLearningService{0xa27f32c3,0x6e1f,0x40bf,{0xae,0x07,0x6b,0x38,0xaa,0xc3,0x52,0xf6}};
 // 0.1.6 did not attest input scope; its loaded clients remain fixed-mode.

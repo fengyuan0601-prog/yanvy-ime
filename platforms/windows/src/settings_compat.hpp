@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
+#include "install_registry.hpp"
 #include "common.hpp"
 #include "machine_store.hpp"
 
@@ -12,9 +13,7 @@ inline HRESULT RegisteredSettingsRuntime(std::filesystem::path& runtime){
   runtime=settings_compat_fixture_registered_runtime;
 #else
   runtime.clear();wchar_t value[32768]{};DWORD bytes=sizeof(value);
-  const LSTATUS read=RegGetValueW(HKEY_LOCAL_MACHINE,
-      L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YANVY-dev",L"InstallLocation",
-      RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,nullptr,value,&bytes);
+  const LSTATUS read=yanvy::ReadInstallLocation(value,bytes);
   if(read!=ERROR_SUCCESS)return HRESULT_FROM_WIN32(read);
   runtime=value;
 #endif

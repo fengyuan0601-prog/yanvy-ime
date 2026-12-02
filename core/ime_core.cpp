@@ -138,7 +138,7 @@ Engine::Engine(const std::string& shared_dir, const std::string& user_dir)
   traits.app_name = "rime.yanvy";
   traits.distribution_name = "YANVY Input";
   traits.distribution_code_name = "yanvy";
-  traits.distribution_version = "0.1.0";
+  traits.distribution_version = YANVY_DISTRIBUTION_VERSION;
   // No file logs; only fatal engine diagnostics may reach stderr.
   traits.min_log_level = 3;
   traits.log_dir = "";
@@ -275,9 +275,21 @@ Snapshot Engine::State() {
   return result;
 }
 
-Snapshot Engine::Key(int keycode, int modifiers) {
+Snapshot Engine::Key(int keycode, int modifiers, bool finalize_wubi) {
+  if(keycode==' '&&modifiers==0){
+    auto before=State();
+    if(before.schema=="wubi86"&&!before.input.empty()&&before.candidates.empty()){
+      auto cleared=Clear();cleared.handled=true;return cleared;
+    }
+  }
   const bool handled = api_->process_key(session_, keycode, modifiers);
   auto state = State();
+  if(finalize_wubi&&handled&&modifiers==0&&keycode>='a'&&keycode<='z'&&state.schema=="wubi86"&&
+     state.commit.empty()&&state.input.size()==4&&state.input.find_first_not_of("abcdefghijklmnopqrstuvwxyz")==std::string::npos&&
+     state.page==0&&state.last_page&&state.candidates.size()==1){
+    auto selected=SelectCandidateOnPage(0);
+    if(selected.handled)return selected;
+  }
   state.handled = handled;
   return state;
 }

@@ -8,6 +8,8 @@
 
 ## 当前阶段
 
+系统搜索与 AppContainer 应用属于待验收范围。Windows 11 桌面需要提供普通用户令牌，安装包的支持范围见 [使用说明](platforms/windows/TESTING.txt)。
+
 **Windows 11 x64 正式版 0.2.0**
 
 [下载 0.2.0 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.0/YANVY-0.2.0-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.0)

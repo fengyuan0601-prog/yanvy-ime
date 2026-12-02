@@ -22,34 +22,46 @@ void CandidateView::Set(const Response& state,uint32_t schema,bool ascii,Appeara
   if(dpi_!=dpi||font_size_!=size){
     dpi_=dpi;font_size_=size;CreateFonts();
   }
+  for(auto& height:row_heights_)height=RowHeight();
 }
 int CandidateView::RowsTop() const {
   return D(42)+(has_code_?D(font_size_+14):0)+D(5);
 }
 int CandidateView::Height() const {
-  if(state_.count)return RowsTop()+int(state_.count)*RowHeight()+D(35);
+  if(state_.count){
+    int height=RowsTop()+D(35);
+    for(uint32_t i=0;i<state_.count;++i)height+=row_heights_[i];
+    return height;
+  }
   return has_code_?RowsTop()+D(38):D(100);
 }
 SIZE CandidateView::Measure(HDC dc,int maximum_width,int maximum_height){
   maximum_width=std::max(1,maximum_width);maximum_height=std::max(1,maximum_height);
-  // Keep the whole page, footer and hit targets visible on a small work area.
-  // A constrained popup uses a smaller rendering scale without changing the
-  // saved font preference. The next Set restores the monitor's requested DPI.
-  UINT requested=dpi_;
-  while(dpi_>1&&(Height()>maximum_height||D(state_.count?264:302)>maximum_width))--dpi_;
-  if(dpi_!=requested)CreateFonts();
-  int width=D(state_.count?264:302);
-  auto old=SelectObject(dc,strong_);
-  for(uint32_t i=0;i<state_.count;++i){
-    SIZE text{};GetTextExtentPoint32W(dc,state_.candidates[i],int(wcslen(state_.candidates[i])),&text);
-    width=std::max<int>(width,text.cx+D(76));
-  }
-  if(has_code_){
-    SIZE text{};const auto code=state_.preedit[0]?state_.preedit:state_.input;
-    GetTextExtentPoint32W(dc,code,int(wcslen(code)),&text);width=std::max<int>(width,text.cx+D(32));
-  }
-  SelectObject(dc,old);
-  width=std::min(width,std::min(D(540),maximum_width));
+  // Measure wrapped rows at the actual popup width. If the whole page is
+  // taller than the work area, reduce the temporary display scale.
+  int width=0;
+  do {
+    width=std::min(maximum_width,std::max(1,D(state_.count?264:302)));
+    auto old=SelectObject(dc,strong_);
+    for(uint32_t i=0;i<state_.count;++i){
+      SIZE span{};GetTextExtentPoint32W(dc,state_.candidates[i],int(wcslen(state_.candidates[i])),&span);
+      width=std::max<int>(width,std::min<int>(maximum_width,span.cx+D(76)));
+    }
+    if(has_code_){
+      SIZE span{};const auto code=state_.preedit[0]?state_.preedit:state_.input;
+      GetTextExtentPoint32W(dc,code,int(wcslen(code)),&span);
+      width=std::max<int>(width,std::min<int>(maximum_width,span.cx+D(32)));
+    }
+    width=std::min(width,std::max(1,D(540)));
+    for(uint32_t i=0;i<state_.count;++i){
+      RECT wrapped{0,0,std::max(1,width-D(64)),0};
+      DrawTextW(dc,state_.candidates[i],-1,&wrapped,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+      row_heights_[i]=std::max(RowHeight(),int(wrapped.bottom)+D(10));
+    }
+    SelectObject(dc,old);
+    if(Height()<=maximum_height||dpi_<=1)break;
+    --dpi_;CreateFonts();
+  }while(true);
   return {width,std::min(Height(),maximum_height)};
 }
 void CandidateView::Draw(HDC dc,RECT bounds,int hover){
@@ -68,20 +80,40 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
   Fill(dc,{left+D(14),top+D(39),bounds.right-D(14),top+D(40)},p.line);
   if(has_code_){
     RECT code{left+D(15),top+D(39),bounds.right-D(15),top+RowsTop()-D(4)};
-    Label(dc,state_.preedit[0]?state_.preedit:state_.input,code,primary_,p.accent);
+    const auto text=state_.preedit[0]?state_.preedit:state_.input;
+    std::wstring display=text;
+    auto font=SelectObject(dc,primary_);SIZE span{};
+    GetTextExtentPoint32W(dc,display.c_str(),int(display.size()),&span);
+    if(span.cx>code.right-code.left){
+      size_t first=0,last=display.size();
+      while(first<last){
+        const auto mid=first+(last-first)/2;
+        const auto suffix=L"…"+display.substr(mid);
+        GetTextExtentPoint32W(dc,suffix.c_str(),int(suffix.size()),&span);
+        if(span.cx>code.right-code.left)first=mid+1;else last=mid;
+      }
+      if(first<display.size()&&display[first]>=0xdc00&&display[first]<=0xdfff)++first;
+      display=L"…"+display.substr(first);
+    }
+    SelectObject(dc,font);
+    Label(dc,display.c_str(),code,primary_,p.accent);
   }
   int y=top+RowsTop();
   for(uint32_t i=0;i<state_.count;++i){
     const bool selected=i==state_.highlighted;
-    RECT row{left+D(8),y,bounds.right-D(8),y+RowHeight()-D(2)};
+    const int height=row_heights_[i];
+    RECT row{left+D(8),y,bounds.right-D(8),y+height-D(2)};
     if(selected||int(i)==hover)Rounded(dc,row,D(7),selected?p.selection:p.hover,selected?p.selection:p.hover);
     RECT number{left+D(15),y+(RowHeight()-D(22))/2,left+D(37),y+(RowHeight()+D(22))/2};
     Rounded(dc,number,D(6),selected?p.accent:p.chip,selected?p.accent:p.chip);
     auto index=std::to_wstring((i+1)%10);
     Label(dc,index.c_str(),number,small_,selected?p.badge_text:p.muted,DT_CENTER);
-    Label(dc,state_.candidates[i],{left+D(47),y,bounds.right-D(17),y+RowHeight()-D(2)},
-          selected?strong_:primary_,selected?p.selection_text:p.text);
-    y+=RowHeight();
+    RECT text{left+D(47),y+D(4),bounds.right-D(17),y+height-D(4)};
+    auto font=SelectObject(dc,selected?strong_:primary_);
+    SetBkMode(dc,TRANSPARENT);SetTextColor(dc,selected?p.selection_text:p.text);
+    DrawTextW(dc,state_.candidates[i],-1,&text,DT_WORDBREAK|DT_NOPREFIX);
+    SelectObject(dc,font);
+    y+=height;
   }
   if(state_.count){
     Fill(dc,{left+D(14),y+D(7),bounds.right-D(14),y+D(8)},p.line);
@@ -93,7 +125,9 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
     Label(dc,hint,{left+D(80),y+D(10),bounds.right-D(15),bounds.bottom-D(4)},
           small_,select_again ? p.accent : p.muted,DT_RIGHT);
   }else if(has_code_){
-    const auto hint = (state_.ok & kSelectAgain) ? L"个人候选已暂停 · 可继续编辑编码" : L"暂无候选 · Enter 提交编码";
+    const wchar_t* hint=L"暂无候选 · Enter 提交编码";
+    if(state_.ok&kSelectAgain)hint=L"个人候选已暂停 · 可继续编辑编码";
+    if(state_.ok&kBrokerRecovering)hint=L"正在连接引擎 · 编码已保留";
     Label(dc,hint,{left+D(15),y,bounds.right-D(15),bounds.bottom-D(6)},small_,p.muted);
   }else{
     Label(dc,L"Ctrl+Space  中英切换",{left+D(15),top+D(44),bounds.right-D(15),top+D(68)},small_,p.muted);
@@ -104,7 +138,11 @@ int CandidateView::HitTest(POINT point,RECT bounds) const {
   if(!PtInRect(&bounds,point))return -1;
   int y=point.y-bounds.top-RowsTop();
   if(point.x<bounds.left+D(8)||point.x>=bounds.right-D(8)||y<0)return -1;
-  int index=y/RowHeight();return index<int(state_.count)?index:-1;
+  for(uint32_t index=0;index<state_.count;++index){
+    if(y<row_heights_[index])return int(index);
+    y-=row_heights_[index];
+  }
+  return -1;
 }
 bool CandidateView::HitSchema(POINT point,RECT bounds) const {
   return point.x>=bounds.right-D(122)&&point.x<bounds.right-D(48)&&point.y>=bounds.top+D(11)&&point.y<bounds.top+D(33);

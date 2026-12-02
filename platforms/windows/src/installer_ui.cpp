@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // The public setup UI stays unelevated. Only an explicit install/uninstall
 // action starts the elevated, embedded offline transaction.
+#include "install_registry.hpp"
 #include "installer_ui.hpp"
 #include "appearance.hpp"
 #include "ui_controls.hpp"
@@ -10,6 +11,8 @@
 #include "broker_upgrade.hpp"
 #include "package_integrity.hpp"
 #include "installer_transaction.hpp"
+#include "file_lease.hpp"
+#include "local_learning.hpp"
 #include "installer_startup.hpp"
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -38,29 +41,32 @@ bool ValidInstallPath(const std::filesystem::path& path){
 namespace {
 DWORD ReadPreviousInstallation(std::filesystem::path& runtime,std::filesystem::path& data){
   runtime.clear();data.clear();wchar_t previous[32768]{};DWORD bytes=sizeof(previous);
-  const LSTATUS read=RegGetValueW(HKEY_LOCAL_MACHINE,L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YANVY-dev",L"InstallLocation",RRF_RT_REG_SZ|RRF_SUBKEY_WOW6464KEY,nullptr,previous,&bytes);
+  const LSTATUS read=yanvy::ReadInstallLocation(previous,bytes);
   if(read==ERROR_FILE_NOT_FOUND||read==ERROR_PATH_NOT_FOUND)return ERROR_SUCCESS;
   if(read!=ERROR_SUCCESS)return DWORD(read);
   runtime=std::filesystem::path(previous);data=SUCCEEDED(ValidateMachineRuntime(runtime))?InstalledDataRoot(runtime):runtime;
   return ERROR_SUCCESS;
 }
 std::filesystem::path DefaultInstall(){
-  auto preferred=std::filesystem::path(L"E:\\Codex\\Programs");
-  if(GetDriveTypeW(L"E:\\")==DRIVE_FIXED&&std::filesystem::is_directory(preferred))return SelectDefaultInstall(true,{});
   PWSTR local=nullptr;std::filesystem::path result;
   if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))){result=SelectDefaultInstall(false,std::filesystem::path(local));CoTaskMemFree(local);}
   return result;
 }
-constexpr int primary_id=101,secondary_id=102,browse_id=103,notes_id=104,settings_id=105;
+constexpr int primary_id=101,secondary_id=102,browse_id=103,notes_id=104,settings_id=105,remove_learning_id=106;
 struct View {
-  InstallerTransaction transaction;
-  HINSTANCE instance{};HWND window{},primary{},secondary{},browse{},notes{},settings{},progress{},heading{},status_control{},path_control{};
+  FileLease transaction;
+  HINSTANCE instance{};HWND window{},primary{},secondary{},browse{},notes{},settings{},progress{},heading{},status_control{},path_control{},learning_choice{};
   HWND schema_box{};uint32_t schema=1;
   UINT dpi=96;int page=0;bool uninstall=false,preview=false;DWORD result=0;HANDLE worker=nullptr;
   enum class Stage { none, prepare_data, machine, enable_user, stop_legacy, apply_schema, verify_broker, cleanup_data };
   Stage stage=Stage::none;bool data_prepared=false,configuration_failed=false,show_diagnostics=false;
   DWORD machine_result=0;
-  bool startup_blocked=false;
+  bool startup_blocked=false,remove_learning=false;
+  std::filesystem::path learning_root;
+  bool HasLearning()const{
+    std::error_code error;
+    return !learning_root.empty()&&std::filesystem::is_regular_file(LocalLearning(learning_root).File(),error)&&!error;
+  }
   DWORD cleanup_result=0;bool cleanup_done=false;
   InstallerPhase diagnostic_phase=InstallerPhase::unknown;
   std::filesystem::path previous_install,previous_data,uninstall_data;
@@ -114,12 +120,21 @@ struct View {
     // from a previous failed attempt to the newly selected directory.
     configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;
     if(!ValidInstallPath(target)){diagnostic_phase=InstallerPhase::destination;result=10;status=L"位置无效：请选择本地普通文件夹。";page=3;Refresh();return;}
-    const auto sid=UserSid();if(sid.empty()){Fail(ERROR_ACCESS_DENIED);return;}
-    const DWORD locked=transaction.Acquire(L"Global\\YANVY.Setup.User."+sid);if(locked){Fail(locked);return;}
+    const auto root=UserDataRoot();
+    if(root.empty()||!PlainLocalPath(root)){Fail(ERROR_ACCESS_DENIED);return;}
+    std::error_code error;std::filesystem::create_directories(root,error);
+    if(error){Fail(ERROR_ACCESS_DENIED);return;}
+    const DWORD locked=transaction.Acquire(root/L"setup.lock");if(locked){Fail(locked);return;}
     if(!uninstall){const DWORD read=ReadPreviousInstallation(previous_install,previous_data);if(read){Fail(read);return;}}
     if(uninstall)uninstall_data=InstalledDataRoot(Runtime());
     if(!uninstall){const HRESULT captured=CaptureUpgradeBroker(previous_install,Runtime(),upgrade_broker);if(FAILED(captured)){Fail(DWORD(captured));return;}}
     status=uninstall?L"正在卸载系统组件…":L"正在准备所选位置的离线词库…";
+    if(uninstall){
+      remove_learning=HasLearning()&&SendMessageW(learning_choice,BM_GETCHECK,0,0)==BST_CHECKED;
+      UpgradeBrokerSnapshot current;
+      if(SUCCEEDED(ValidateMachineRuntime(Runtime()))&&CaptureUpgradeBroker(Runtime(),Runtime(),current)==S_OK)
+        StopCapturedUpgradeBroker(current,Runtime(),Runtime(),CurrentUpgradeBrokerObjects(),1200);
+    }
     const bool started=uninstall?StartMachine():Spawn(Self(),L"--worker-prepare-data \""+target.wstring()+L"\"",Stage::prepare_data);
     if(!started)Fail(GetLastError());
   }
@@ -175,7 +190,18 @@ struct View {
         if(path.empty()||SameMachinePath(path,Runtime())||(!uninstall&&SameMachinePath(path,target)))return;
         const DWORD code=CleanupUserInstallation(path,data_only);if(code&&!cleanup_result)cleanup_result=code;
       };
-      if(uninstall)clean(uninstall_data,true);
+      if(uninstall){
+        clean(uninstall_data,true);
+        if(remove_learning){
+          LocalLearning storage(learning_root);
+          const auto ini=learning_root/L"settings.ini";
+          const bool paused=LocalLearning::UpdateSettings(learning_root,[&]{
+            return WritePrivateProfileStringW(L"learning",L"enabled",L"0",ini.c_str())!=FALSE;
+          });
+          if((!paused||!storage.Clear())&&!cleanup_result)cleanup_result=ERROR_ACCESS_DENIED;
+          if(!cleanup_result)RemoveDirectoryW(storage.Directory().c_str());
+        }
+      }
       else{clean(previous_install,false);if(!SameMachinePath(previous_data,previous_install))clean(previous_data,true);}
       if(cleanup_result){
         if(uninstall){configuration_failed=true;result=cleanup_result;diagnostic_phase=InstallerPhase::cleanup;}
@@ -197,7 +223,9 @@ struct View {
       if(code!=0&&code!=3010&&code!=33){Fail(code);return;}
       if(uninstall){
         HKEY run=nullptr;LSTATUS cleanup=RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&run);
-        if(cleanup==ERROR_SUCCESS){cleanup=RegDeleteValueW(run,L"YANVY-dev");RegCloseKey(run);}
+        if(cleanup==ERROR_SUCCESS){cleanup=RemoveRunEntry(run,L"YANVY");
+          const auto legacy=RemoveRunEntry(run,L"YANVY-dev");if(cleanup==ERROR_SUCCESS)cleanup=legacy;
+          RegCloseKey(run);}
         if(cleanup!=ERROR_SUCCESS&&cleanup!=ERROR_FILE_NOT_FOUND&&cleanup!=ERROR_PATH_NOT_FOUND){configuration_failed=true;result=DWORD(cleanup);}
         Finish();return;
       }
@@ -241,6 +269,7 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
     v->heading=control(L"STATIC",L"",SS_LEFT|SS_CENTERIMAGE,110);v->path_control=control(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP|(v->uninstall?ES_READONLY:0),111);
     v->status_control=control(L"STATIC",L"",SS_LEFT,112);v->primary=control(L"BUTTON",L"",BS_OWNERDRAW|WS_TABSTOP,primary_id);
     v->schema_box=control(L"COMBOBOX",L"默认输入方案",CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP,114);for(auto text:ime::kSchemaLabels)SendMessageW(v->schema_box,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(text));
+    v->learning_choice=control(L"BUTTON",L"同时删除本地学习词句",BS_AUTOCHECKBOX|WS_TABSTOP,remove_learning_id);
     v->secondary=control(L"BUTTON",L"取消",BS_OWNERDRAW|WS_TABSTOP,secondary_id);v->browse=control(L"BUTTON",L"更改",BS_OWNERDRAW|WS_TABSTOP,browse_id);
     v->notes=control(L"BUTTON",L"版本与开源说明",BS_OWNERDRAW|WS_TABSTOP,notes_id);v->settings=control(L"BUTTON",L"打开设置",BS_OWNERDRAW|WS_TABSTOP,settings_id);
     v->progress=control(PROGRESS_CLASSW,L"安装进度",PBS_MARQUEE,113);v->status=v->preview?L"界面预览 · 不执行安装或更改系统注册":v->uninstall?L"卸载将请求 Windows 管理员授权。":L"安装包未签名。安装系统组件时，将请求管理员授权。";v->Layout();return 0;
@@ -275,7 +304,11 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
 int InstallerUI(HINSTANCE instance,bool uninstall,bool preview,int show,DWORD startup_error){
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_PROGRESS_CLASS|ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
-  View view;view.instance=instance;view.uninstall=uninstall;view.preview=preview;if(uninstall)view.target=ModuleDir();
+  View view;view.instance=instance;view.uninstall=uninstall;view.preview=preview;
+  if(uninstall){
+    view.target=ModuleDir();
+    if(!preview)view.learning_root=UserDataRoot();
+  }
   else{
     if(ReadPreviousInstallation(view.previous_install,view.previous_data)==ERROR_SUCCESS&&!view.previous_install.empty()){
       view.schema=ReadSchemaPreference(PreferenceRoot(view.previous_install));

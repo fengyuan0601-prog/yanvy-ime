@@ -62,7 +62,7 @@ struct View {
     place(SchemeCard+2,R(212,290,408,390));place(SchemeCard+3,R(424,290,620,390));place(SchemeCard+4,R(636,290,832,390));
     place(FontBox,R(660,126,812,300));place(ThemeBox,R(636,208,812,380));
     SendMessageW(font_box,CB_SETITEMHEIGHT,WPARAM(-1),D(32));SendMessageW(theme_box,CB_SETITEMHEIGHT,WPARAM(-1),D(32));
-    place(ResetButton,R(212,544,316,582));place(HelpButton,R(328,544,432,582));place(SaveButton,R(688,544,832,582));
+    place(ResetButton,R(212,544,316,582));place(HelpButton,page>=2?R(212,544,316,582):R(328,544,432,582));place(SaveButton,R(688,544,832,582));
     place(120,R(212,594,832,616));SendMessageW(status_window,WM_SETFONT,reinterpret_cast<WPARAM>(caption),TRUE);
     place(LearningToggle,R(632,136,812,176));place(PhraseList,R(212,248,832,412));
     place(AddPhrase,R(212,424,332,460));place(DeletePhrase,R(344,424,456,460));place(ClearPhrases,R(468,424,588,460));place(RefreshPhrases,R(720,424,832,460));place(OpenLearningFolder,R(448,544,612,582));
@@ -83,7 +83,7 @@ struct View {
       Text(buffer,L"常用输入",R(212,108,832,132),caption,p.muted);Text(buffer,L"双拼方案",R(212,258,500,282),caption,p.muted);Label(buffer,L"熟悉双拼键位时选择",R(500,258,832,282),caption,p.muted,DT_RIGHT);
       Rounded(buffer,R(212,418,832,506),D(12),p.background,p.border);
       Text(buffer,L"中文 / English",R(230,430,490,458),strong,p.text);Rounded(buffer,R(648,433,812,461),D(6),p.chip,p.chip);Label(buffer,L"Ctrl + 空格",R(648,433,812,461),caption,p.accent,DT_CENTER);
-      Text(buffer,L"左键“中/英”切换语言，右键打开设置。",R(230,467,812,490),caption,p.muted);
+      Text(buffer,L"左键切换中英，右键打开设置。临时切换仅在当前应用中生效。",R(230,467,812,490),caption,p.muted);
     }else if(page==1){
       Rounded(buffer,R(212,112,832,264),D(12),p.background,p.border);Text(buffer,L"候选字号",R(232,126,620,156),strong,p.text);Text(buffer,L"12–32，按你的阅读习惯调整",R(232,165,620,187),caption,p.muted);
       Fill(buffer,R(232,194,812,195),p.line);Text(buffer,L"候选配色",R(232,211,610,240),strong,p.text);
@@ -106,7 +106,11 @@ struct View {
       Rounded(buffer,R(212,120,832,286),D(14),p.background,p.border);
       if(icon)DrawIconEx(buffer,D(236),D(144),icon,D(52),D(52),0,nullptr,DI_NORMAL);
       Text(buffer,L"言舟 · YANVY",R(310,140,802,176),brand,p.text);Text(buffer,L"让文字顺畅落下，让表达轻松一点。",R(310,182,802,209),body,p.muted);
-      Text(buffer,L"Windows 11 x64 · ",R(236,235,403,262),caption,p.muted);Text(buffer,kVersion,R(403,235,490,262),caption,p.accent);Text(buffer,L"安装包未签名",R(530,235,802,262),caption,p.muted);
+      const wchar_t platform[]=L"Windows 11 x64 · ";
+      SIZE span{};auto old=SelectObject(buffer,caption);
+      GetTextExtentPoint32W(buffer,platform,int(std::size(platform)-1),&span);SelectObject(buffer,old);
+      Text(buffer,platform,R(236,235,530,262),caption,p.muted);
+      Label(buffer,kVersion,{D(236)+span.cx,D(235),D(520),D(262)},caption,p.accent);Text(buffer,L"安装包未签名",R(530,235,802,262),caption,p.muted);
       const wchar_t* labels[]={L"本机转换",L"本地词句",L"免费开源"};const wchar_t* notes[]={L"输入与候选在本地处理",L"学习由你开启，记忆由你管理",L"无广告，无需登录"};
       for(int i=0;i<3;++i){int y=309+i*58;Text(buffer,labels[i],R(216,y,355,y+29),strong,p.text);Text(buffer,notes[i],R(360,y,832,y+29),body,p.muted);if(i<2)Fill(buffer,R(212,y+43,832,y+44),p.line);}
       Text(buffer,L"原创核心与文档：BSD-3-Clause。Windows 衍生前端及双拼方案保留 GPL 许可。\n完整来源、许可证和适用范围随安装包提供。",R(212,493,832,535),caption,p.muted,true);
@@ -154,7 +158,7 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
   if(message==WM_NOTIFY&&reinterpret_cast<NMHDR*>(lp)->idFrom==PhraseList){if(reinterpret_cast<NMHDR*>(lp)->code==LVN_ITEMCHANGED)EnableWindow(GetDlgItem(window,DeletePhrase),ListView_GetNextItem(v->phrase_list,-1,LVNI_SELECTED)>=0);return 0;}
   if(message==WM_COMMAND){int id=LOWORD(wp),event=HIWORD(wp);
     if(id>=NavInput&&id<=NavAbout){v->page=id-NavInput;v->status.clear();
-      if(v->page==2){v->ReloadPhrases();if(!v->learning_error)v->status=L"开启学习需保存。暂停立即生效。";}v->Sync();return 0;}
+      if(v->page==2){v->ReloadPhrases();if(!v->learning_error)v->status=L"开启学习需保存。暂停立即生效。";}v->Layout();return 0;}
     if(id==LearningToggle){
       const auto user=v->UserRoot();
       if(LearningEnabled(user)){

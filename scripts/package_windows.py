@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -19,8 +20,11 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build",type=Path,required=True)
     p.add_argument("--build-x86",type=Path,required=True)
-    p.add_argument("--rime-sdk",type=Path,required=True)
+    engine=p.add_mutually_exclusive_group(required=True)
+    engine.add_argument("--rime-build",type=Path,help="Minimal engine output from build_windows_rime.ps1")
+    engine.add_argument("--rime-sdk",type=Path,help="Official 1.10.0 SDK for development or historical rebuilds")
     p.add_argument("--stage",type=Path,required=True)
+    p.add_argument("--makensis",type=Path)
     a=p.parse_args()
     commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
     if subprocess.check_output(["git","status","--porcelain"],cwd=ROOT,text=True):
@@ -28,9 +32,20 @@ def main():
     if a.stage.exists() and any(a.stage.iterdir()):
         raise SystemExit("Use a new empty package staging directory.")
     subprocess.run([__import__('sys').executable,str(ROOT/"scripts/generate_policy.py")],check=True)
-    dll=a.rime_sdk/"dist/lib/rime.dll"
-    from fetch_windows_sdk import DLL_SHA256
-    assert hashlib.sha256(dll.read_bytes()).hexdigest()==DLL_SHA256
+    if a.rime_build:
+        dll=a.rime_build/"rime.dll"
+        rime_build=json.loads((a.rime_build/"engine-build.json").read_text(encoding="utf-8-sig"))
+        binary=dll.read_bytes()
+        if (rime_build["modules"]!=["default"] or rime_build["external_plugins"]!=[] or
+                hashlib.sha256(binary).hexdigest()!=rime_build["sha256"] or
+                any(marker in binary for marker in (b"luaL_newstate",b"Lua 5.4",b"lua_translator",b"octagram",b"predict_translator"))):
+            raise SystemExit("Rebuilt engine does not match its plugin-free build record.")
+    else:
+        dll=a.rime_sdk/"dist/lib/rime.dll"
+        from fetch_windows_sdk import DLL_SHA256
+        if hashlib.sha256(dll.read_bytes()).hexdigest()!=DLL_SHA256:
+            raise SystemExit("Official SDK DLL checksum mismatch.")
+        rime_build={"kind":"upstream-sdk","sha256":DLL_SHA256}
     a.stage.mkdir(parents=True,exist_ok=True)
     for file in ("YANVY-TSF.dll","YANVY-Server.exe","YANVY-Setup.exe","YANVY-Settings.exe","Uninstall.exe"):
         if version_value(a.build/file,'SourceCommit')!=commit or version_value(a.build/file,'FileVersion')!=VERSION:
@@ -73,8 +88,17 @@ def main():
     info={"version":VERSION,"channel":CHANNEL,"architecture":"x64","unsigned":True,
           "source_commit":commit,"source_url":f"https://github.com/fengyuan0601-prog/yanvy-ime/tree/{commit}",
           "created_at_utc":datetime.now(timezone.utc).isoformat(),"rime":"1.10.0",
-          "files_sha256":records,
+          "files_sha256":records,"rime_build":rime_build,
+          "toolchain":{
+              "compiler":version_value(a.build/"YANVY-Server.exe","Compiler"),
+              "windows_sdk":version_value(a.build/"YANVY-Server.exe","WindowsSDK") or None,
+              "runner_image":os.environ.get("ImageVersion"),
+              "actions_run_id":os.environ.get("GITHUB_RUN_ID"),
+              "nsis":subprocess.check_output([str(a.makensis.resolve()),"/VERSION"],text=True).strip() if a.makensis else None,
+          },
           "verification_scope":{
+              "0.2.1_audit":"See docs/AUDIT-0.2.1.md for the remediation scope. Use the test reports produced for this exact package to determine which checks passed.",
+              "0.2.0_release":"Machine worker fresh and 0.1.6 upgrade results are attached to the v0.2.0 GitHub release. See that release for Windows application acceptance and known limits.",
               "dev1_usage":"Maintainer reports installed dev.1 is being used for real input; no complete application matrix",
               "dev2_ui":"Native settings save/reopen/defaults and 18/32 font preview checked; painter rendered at 96/144/192 DPI",
               "rc1":"65 core PASS/1 network-trace SKIP; 35 isolated v2 broker PASS; new NSIS transaction/path and preference fixtures PASS; native UI displayed",

@@ -57,6 +57,9 @@ def main():
         check("wubi86_space_commit", wubi[2]["commit"] == "你好" and not wubi[2]["input"])
         check("wubi86_backspace", wubi[4]["input"] == "w")
         check("escape_cancels_without_commit", not wubi[5]["input"] and not wubi[5]["commit"])
+        wubi_edges = run(["schema wubi86", "keys yygy", "keys qqqz", "key space"])
+        check("unique_four_code_auto_commit", wubi_edges[1]["commit"] == "文" and not wubi_edges[1]["input"])
+        check("empty_wubi_space_does_not_emit_raw_code", not wubi_edges[3]["commit"] and not wubi_edges[3]["input"])
 
         pinyin = run(["schema pinyin_simp", "keys nihao", "key space", "keys zhongguo", "key backspace", "key escape"])
         check("pinyin_real_candidates", pinyin[1]["candidates"][0] == "你好")

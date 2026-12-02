@@ -116,6 +116,15 @@ def main():
     for key in "wqvb":
         r = call(one, 2, ord(key))
     check("space_commits_once", call(one, 2, 32).commit == "你好" and call(one, 4).commit == "")
+    for key in "yygy":
+        r = call(one, 9, ord(key))
+        check(f"replay_{len(r.input)}_never_commits", r.ok == 1 and r.commit == "")
+    check("replay_restores_wubi_code_without_auto_commit", r.input == "yygy" and r.candidates[0].value == "文")
+    check("replayed_code_remains_selectable", call(one, 2, ord(" ")).commit == "文")
+    check("shifted_ellipsis", call(one, 6, ord("^"), modifiers=1).commit == "……")
+    yuan = call(one, 6, ord("$"), modifiers=1)
+    check("shifted_yuan", yuan.commit == "￥" or
+          (yuan.count and yuan.candidates[0].value == "￥" and call(one, 2, ord(" ")).commit == "￥"))
     call(one, 2, ord("w"))
     check("new_focus_discards_other_document_preedit", call(two, 1, schema=1).input == "")
     check("stale_owner_cannot_send_keys", not call(one, 2, ord("q")).ok)

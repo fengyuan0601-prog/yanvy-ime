@@ -27,9 +27,13 @@
       if(!live)Text(dc,target.c_str(),R(274,228,uninstall?746:664,261),body,p.text);
       if(!live&&!uninstall)Button(dc,R(682,225,750,263),L"更改",false);
       Fill(dc,R(274,277,750,278),p.line);Text(dc,uninstall?L"只移除已列明的程序文件，保留个人设置。":L"可自由选择本地文件夹。系统组件由 Windows 安全管理。",R(274,289,750,315),caption_font,p.muted);
-      Text(dc,uninstall?L"保留其他输入法与个人设置":L"默认输入方式",R(256,352,464,385),strong,p.text);
+      Text(dc,uninstall?L"个人数据":L"默认输入方式",R(256,352,464,385),strong,p.text);
       if(!live&&!uninstall){Rounded(dc,R(476,351,768,389),D(6),p.background,p.border);Text(dc,ime::kSchemaLabels[schema],R(488,353,738,386),body,p.text);Text(dc,L"⌄",R(741,353,762,386),body,p.muted);}
-      Text(dc,uninstall?L"被应用占用或不在清单内的文件会安全保留。":L"✓ 保留其他输入法与设置，之后可随时更改方案。",R(256,404,768,431),caption_font,p.muted);
+      if(uninstall&&HasLearning()){
+        const auto text=L"词句位于 "+LocalLearning(learning_root).Directory().wstring();
+        Text(dc,text.c_str(),R(256,385,768,411),caption_font,p.muted,true);
+      }else Text(dc,uninstall?L"保留其他输入法与个人设置。":L"保留其他输入法与设置，之后可随时更改方案。",
+                 R(256,404,768,431),caption_font,p.muted);
     }else if(page==1){
       Rounded(dc,R(256,176,768,422),D(12),p.background,p.border);
       Text(dc,uninstall?L"正在安全移除组件":L"安装只需片刻",R(276,193,748,226),strong,p.text);
@@ -41,7 +45,11 @@
       Rounded(dc,R(256,176,768,424),D(12),p.background,p.border);
       Rounded(dc,R(276,196,308,228),D(16),p.selection,p.selection);Label(dc,L"✓",R(276,196,308,228),strong,p.accent,DT_CENTER);Text(dc,uninstall?L"已移除输入法注册":L"接下来，这样使用",R(322,194,746,231),strong,p.text);
       const wchar_t* steps[]={L"在系统输入法列表中选择“言舟”",L"按 Ctrl + 空格，在中文与英文间切换",L"右键“中/英”按钮，随时打开设置"};
-      if(uninstall)Text(dc,L"其他输入法与个人设置不受影响。\n被应用占用的文件会保留至能够安全清理。",R(276,253,746,376),body,p.muted,true);
+      if(uninstall){
+        const auto message=remove_learning&&!cleanup_result?std::wstring(L"已删除本地学习词句。"):
+            HasLearning()?L"本地词句保留在 "+LocalLearning(learning_root).Directory().wstring():std::wstring(L"已保留个人设置。");
+        Text(dc,message.c_str(),R(276,253,746,376),body,p.muted,true);
+      }
       else for(int i=0;i<3;++i){int y=252+i*48;auto number=std::to_wstring(i+1);Label(dc,number.c_str(),R(278,y,302,y+28),caption_font,p.accent);Text(dc,steps[i],R(318,y,748,y+30),body,p.text);}
     }
     if(!live&&!status.empty())Text(dc,status.c_str(),R(256,447,768,484),caption_font,page==3?RGB(165,58,44):p.muted,true);
@@ -57,11 +65,13 @@
     place(status_control,R(256,447,768,484));SendMessageW(status_control,WM_SETFONT,reinterpret_cast<WPARAM>(caption_font),TRUE);
     place(primary,R(630,514,768,552));place(secondary,R(522,514,614,552));place(browse,R(682,225,750,263));place(schema_box,R(476,351,768,520));
     SendMessageW(schema_box,WM_SETFONT,reinterpret_cast<WPARAM>(body),TRUE);SendMessageW(schema_box,CB_SETITEMHEIGHT,WPARAM(-1),D(32));
+    place(learning_choice,R(256,412,762,441));SendMessageW(learning_choice,WM_SETFONT,reinterpret_cast<WPARAM>(body),TRUE);
     place(notes,R(256,514,438,552));place(settings,R(506,514,614,552));place(progress,R(276,385,748,393));
     for(auto control:{primary,secondary,browse,settings,notes}){SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(strong),TRUE);TrackSurface(control);}Refresh();
   }
   void Refresh(){
     StyleCombo(schema_box,false,dpi);
+    ShowWindow(learning_choice,uninstall&&(page==0||page==3)&&HasLearning()&&!startup_blocked?SW_SHOW:SW_HIDE);
     SetWindowTextW(notes,NeedsDiagnostic()?L"查看诊断":L"版本与许可");SetWindowTextW(heading,Title());SetWindowTextW(primary,Primary());SetWindowTextW(status_control,status.c_str());SetWindowTextW(path_control,target.c_str());
     EnableWindow(primary,page!=1);ShowWindow(secondary,page!=1&&page!=2?SW_SHOW:SW_HIDE);ShowWindow(settings,page==2&&!uninstall?SW_SHOW:SW_HIDE);
     ShowWindow(browse,(page==0||page==3)&&!uninstall?SW_SHOW:SW_HIDE);EnableWindow(browse,!startup_blocked);EnableWindow(path_control,!startup_blocked);EnableWindow(schema_box,!startup_blocked);ShowWindow(path_control,page==0||page==3?SW_SHOW:SW_HIDE);

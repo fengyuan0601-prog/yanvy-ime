@@ -3,7 +3,9 @@
 本目录保存首次 Windows 测试包所需的静态依赖许可，`sources.json` 记录上游来源。原始词库许可仍在各自目录。
 
 Rime 引擎版本为 1.10.0，提交 `295cb2ab68f89ee9d3237c7d4b8033bda3f3b635`。
-使用的官方 x64 归档：
+0.2.1 起 Windows 发行工作流使用 `scripts/build_windows_rime.ps1` 编译无可选插件的 x64 DLL。构建需要 UCRT64 的 GCC、CMake、Ninja 与 Boost 头文件。脚本检查 librime 和实际编入依赖的固定 Git 提交，清空插件集合，关闭外部插件和日志组件，并输出引擎工具链、Boost 版本、模块与 DLL 哈希。安装包的 `BUILD-INFO.json` 带有同一条记录。
+
+历史发行使用的官方 x64 归档同时用于当前前端的开发期头文件与导入库：
 
 `https://github.com/rime/librime/releases/download/1.10.0/rime-295cb2a-Windows-clang.7z`
 

@@ -9,11 +9,11 @@ constexpr unsigned kFirstCompatibleBroker = 2, kBrokerVersion = 10;
 constexpr uint32_t kRimeModifiers = 0x400000ff;
 // This attestation comes from the edit session that will apply the result.
 constexpr uint32_t kLearningAllowed = 0x10000000;
-enum class Op : uint32_t { Focus = 1, Key, Clear, State, OpenSettings, Input, Select, ConfirmCommit };
+enum class Op : uint32_t { Focus = 1, Key, Clear, State, OpenSettings, Input, Select, ConfirmCommit, ReplayCode };
 // Input and Select use the lower 16 bits of key for a keycode or page index.
 // The upper 16 bits carry an optional receipt, echoed by ConfirmCommit.
 constexpr uint32_t kKeyCodeMask = 0xffff;
-constexpr uint32_t kResponseOk = 1, kConfirmLearning = 2, kSelectAgain = 4;
+constexpr uint32_t kResponseOk = 1, kConfirmLearning = 2, kSelectAgain = 4, kBrokerRecovering = 8;
 // Fixed-width, pointer-free local IPC; identical in 32- and 64-bit clients.
 struct Request {
   uint32_t magic = kMagic, version = kProtocol;

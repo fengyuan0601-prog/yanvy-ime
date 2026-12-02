@@ -81,19 +81,55 @@ inline std::filesystem::path UserDataRoot() {
 #ifdef YANVY_TSF_HOST_FIXTURE
   return fixture_user_root;
 #else
-  // Honor the established E: storage location on machines that have it;
-  // ordinary installations without that location use Windows LocalAppData.
-  const std::filesystem::path preferred=L"E:\\Codex\\Programs";
-  std::error_code error;
-  if(GetDriveTypeW(L"E:\\")==DRIVE_FIXED&&std::filesystem::is_directory(preferred,error)){
-    auto sid=UserSid();auto data=preferred/L"YANVY-UserData"/sid;
-    if(!sid.empty()&&PlainLocalPath(data)&&CanCreateUserData(data))return data;
-  }
-  PWSTR local=nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))) return {};
-  auto path=std::filesystem::path(local)/L"YANVY";
-  CoTaskMemFree(local);return PlainLocalPath(path)?path:std::filesystem::path{};
+  static const auto root=[]{
+    PWSTR local=nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))) return std::filesystem::path{};
+    auto path=std::filesystem::path(local)/L"YANVY";
+    CoTaskMemFree(local);return PlainLocalPath(path)?path:std::filesystem::path{};
+  }();
+  return root;
 #endif
+}
+// Called by the broker or a settings writer, never by the TSF key handler.
+inline void MigrateLegacyUserData(const std::filesystem::path& root){
+  if(root.empty()||!PlainLocalPath(root)||GetDriveTypeW(L"E:\\")!=DRIVE_FIXED)return;
+  const auto sid=UserSid();
+  if(sid.empty())return;
+  const auto legacy=std::filesystem::path(L"E:\\Codex\\Programs\\YANVY-UserData")/sid;
+  if(!PlainLocalPath(legacy))return;
+  std::error_code error;
+  if(!std::filesystem::is_directory(legacy,error)||error)return;
+  std::filesystem::create_directories(root,error);
+  if(error)return;
+  // Serialize legacy import and make successful import one-way. Existing
+  // settings or a removed dictionary must not be restored on the next launch.
+  const auto marker=root/L"legacy-e-migrated";
+  if(GetFileAttributesW(marker.c_str())!=INVALID_FILE_ATTRIBUTES)return;
+  const auto lock=root/L"legacy-e-migration.lock";
+  HANDLE lease=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
+      FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+  if(lease==INVALID_HANDLE_VALUE)return;
+  struct Lease{HANDLE handle;~Lease(){CloseHandle(handle);}} guard{lease};
+  if(GetFileAttributesW(marker.c_str())!=INVALID_FILE_ATTRIBUTES)return;
+  const auto transfer=[&](const std::filesystem::path& name,bool settings){
+    const auto source=legacy/name,destination=root/name;
+    if(!std::filesystem::is_regular_file(source,error)||error)return !error||error==std::errc::no_such_file_or_directory;
+    if(!PlainLocalPath(source)||!PlainLocalPath(destination))return false;
+    if(std::filesystem::exists(destination,error))return !error;
+    std::filesystem::create_directories(destination.parent_path(),error);if(error)return false;
+    const auto staging=destination.parent_path()/(destination.filename().wstring()+L".legacy-import");
+    if(!PlainLocalPath(staging)||!CopyFileW(source.c_str(),staging.c_str(),FALSE))return false;
+    // Consent previously stored outside the Windows user profile needs a new
+    // opt-in. Encrypted phrases are still migrated under the same account.
+    const bool ready=!settings||WritePrivateProfileStringW(L"learning",L"enabled",L"0",staging.c_str());
+    const bool committed=ready&&MoveFileExW(staging.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH);
+    if(!committed)DeleteFileW(staging.c_str());
+    return committed;
+  };
+  if(transfer(L"settings.ini",true)&&transfer(L"local-learning\\phrases-v1.dat",false)){
+    const HANDLE done=CreateFileW(marker.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(done!=INVALID_HANDLE_VALUE)CloseHandle(done);
+  }
 }
 inline std::filesystem::path PreferenceRoot(const std::filesystem::path& install) {
 #ifdef YANVY_TSF_HOST_FIXTURE

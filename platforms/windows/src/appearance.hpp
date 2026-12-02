@@ -14,10 +14,17 @@ inline Appearance ReadAppearance(const std::filesystem::path& root) {
           std::clamp<int>(GetPrivateProfileIntW(L"display",L"theme",0,ini.c_str()),0,2)};
 }
 inline bool IsDark(Appearance appearance) {
-  DWORD light=1,bytes=sizeof(light);
-  RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-               L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&bytes);
-  return appearance.theme==2 || (appearance.theme==0 && !light);
+  if(appearance.theme!=0)return appearance.theme==2;
+  struct ThemeCache { ULONGLONG expires=0; bool dark=false; };
+  thread_local ThemeCache cache;
+  const auto now=GetTickCount64();
+  if(now>=cache.expires){
+    DWORD light=1,bytes=sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&bytes);
+    cache={now+1000,!light};
+  }
+  return cache.dark;
 }
 struct Palette {
   COLORREF background,border,text,muted,accent,selection,selection_text,badge_text,hover,line,chip;

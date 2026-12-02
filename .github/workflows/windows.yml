@@ -10,6 +10,20 @@ jobs:
       - name: Fetch pinned build-time SDK
         shell: pwsh
         run: python scripts/fetch_windows_sdk.py --cache-dir .deps/cache --sdk-dir .deps/rime
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-boost
+      - name: Build librime without optional plugins
+        shell: msys2 {0}
+        run: |
+          set -e
+          git init .deps/librime
+          git -C .deps/librime fetch --depth=1 https://github.com/rime/librime.git 295cb2ab68f89ee9d3237c7d4b8033bda3f3b635
+          git -C .deps/librime checkout --detach FETCH_HEAD
+          git -C .deps/librime remote add origin https://github.com/rime/librime.git
+          git -C .deps/librime submodule update --init --depth=1 deps/leveldb deps/marisa-trie deps/opencc deps/yaml-cpp
+          pwsh.exe -NoProfile -File scripts/build_windows_rime.ps1 -Upstream .deps/librime -WorkDirectory .deps/rime-minimal -CMake "$(cygpath -w "$(command -v cmake)")"
       - name: Build real TSF, broker and core
         shell: pwsh
         run: |
@@ -18,8 +32,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/windows --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item .deps/rime/dist/lib/rime.dll build/windows/Release
-          Copy-Item .deps/rime/dist/lib/rime.dll build/windows/core/Release
+          Copy-Item .deps/rime-minimal/rime.dll build/windows/Release
+          Copy-Item .deps/rime-minimal/rime.dll build/windows/core/Release
       - name: Build and inspect 32-bit TSF client
         shell: pwsh
         run: |
@@ -46,6 +60,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows-x86/Release/YANVY-TSF-Identity-Fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify control flow guard on MSVC product binaries
+        shell: pwsh
+        run: |
+          $binaries = @('build/windows-x86/Release/YANVY-TSF.dll','build/windows/core/Release/ime-core.exe')
+          $binaries += @('YANVY-TSF.dll','YANVY-Server.exe','YANVY-Setup.exe','YANVY-Settings.exe','Uninstall.exe') | ForEach-Object { "build/windows/Release/$_" }
+          foreach ($file in $binaries) {
+            $pe = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $file).Path)
+            $optional = [BitConverter]::ToInt32($pe,0x3c) + 24
+            if (([BitConverter]::ToUInt16($pe,$optional + 70) -band 0x4000) -eq 0) {
+              throw "GUARD_CF missing: $file"
+            }
+          }
       - name: Core privacy and editing regressions
         shell: pwsh
         env:
@@ -161,7 +187,7 @@ jobs:
           cmake --build build/windows --config Release --target YANVY-Setup-Fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stage = Join-Path $work 'release-stage'
-          python scripts/package_windows.py --build build/windows/Release --build-x86 build/windows-x86/Release --rime-sdk .deps/rime --stage $stage
+          python scripts/package_windows.py --build build/windows/Release --build-x86 build/windows-x86/Release --rime-build .deps/rime-minimal --stage $stage --makensis $nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/test_installer_transaction.py --fixture-binary build/windows/Release/YANVY-Setup-Fixture.exe --makensis $nsis --temp-dir $work
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

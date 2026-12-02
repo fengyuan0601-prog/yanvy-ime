@@ -25,3 +25,12 @@ struct ITfTextLayoutSink : IUnknown {
 #ifndef TF_IPPMF_FORSESSION
 #define TF_IPPMF_FORSESSION 0x20000000
 #endif
+
+#ifndef __ITfDisplayAttributeProvider_INTERFACE_DEFINED__
+#define __ITfDisplayAttributeProvider_INTERFACE_DEFINED__
+inline constexpr IID IID_ITfDisplayAttributeProvider{0xfee47777,0x163c,0x4769,{0x99,0x6a,0x6e,0x9c,0x50,0xad,0x8f,0x54}};
+struct ITfDisplayAttributeProvider : IUnknown {
+  virtual HRESULT STDMETHODCALLTYPE EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo**) = 0;
+  virtual HRESULT STDMETHODCALLTYPE GetDisplayAttributeInfo(REFGUID,ITfDisplayAttributeInfo**) = 0;
+};
+#endif

@@ -42,7 +42,8 @@ bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,b
   });
 }
 bool EnsureUserSettings(const std::filesystem::path& install,const std::filesystem::path& user){
-  if(user.empty())return false;
+  if(user.empty()||!PlainLocalPath(user))return false;
+  if(user==UserDataRoot())MigrateLegacyUserData(user);
   std::error_code error;std::filesystem::create_directories(user,error);if(error)return false;
   auto ini=user/L"settings.ini",initial=install/L"settings.ini";
   bool exists=std::filesystem::exists(ini,error);if(error)return false;
@@ -73,6 +74,7 @@ int PhrasePreview(HINSTANCE instance){
 #endif
 int PreferencesUI(HINSTANCE instance,int show,const std::filesystem::path& preview_root){
   auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(initialized))return 1;SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);INITCOMMONCONTROLSEX common{sizeof(common),ICC_STANDARD_CLASSES|ICC_LISTVIEW_CLASSES};InitCommonControlsEx(&common);
+  if(preview_root.empty())MigrateLegacyUserData(UserDataRoot());
   View v;v.instance=instance;v.preview_root=preview_root;WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=Proc;wc.lpszClassName=L"YANVY.Settings.rc1";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   UINT dpi=FitSurfaceDpi(nullptr,GetDpiForSystem(),860,620);RECT rect{0,0,MulDiv(860,int(dpi),96),MulDiv(620,int(dpi),96)};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRectExForDpi(&rect,style,FALSE,0,dpi);
   auto window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"言舟 · 设置",style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,instance,&v);if(!window){CoUninitialize();return 1;}CenterSurface(window);ShowWindow(window,show);MSG message;while(GetMessageW(&message,nullptr,0,0)>0){if(message.message==WM_KEYDOWN&&message.wParam>='1'&&message.wParam<='4'&&(GetKeyState(VK_CONTROL)&0x8000)){SendMessageW(window,WM_COMMAND,NavInput+message.wParam-'1',0);continue;}if(message.message==WM_KEYDOWN&&message.wParam=='S'&&(GetKeyState(VK_CONTROL)&0x8000)&&IsWindowEnabled(v.save)&&v.page!=3){SendMessageW(window,WM_COMMAND,SaveButton,0);continue;}if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}}CoUninitialize();return 0;

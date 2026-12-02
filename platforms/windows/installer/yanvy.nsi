@@ -37,6 +37,7 @@ UninstPage uninstConfirm
 UninstPage instfiles
 Var PreviousDir
 Var PreviousVersion
+Var PreviousKey
 Var RegistrationAttempted
 Var FailureCode
 Var RemovalFailed
@@ -71,8 +72,13 @@ Function .onInit
     SetErrorLevel 41
     Abort
   ReadEnvStr $DataDir "YANVY_DATA_LOCATION"
-  ReadRegStr $PreviousDir HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "InstallLocation"
-  ReadRegStr $PreviousVersion HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayVersion"
+  StrCpy $PreviousKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+  ReadRegStr $PreviousDir HKLM "$PreviousKey" "InstallLocation"
+  ${If} $PreviousDir == ""
+    StrCpy $PreviousKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev"
+    ReadRegStr $PreviousDir HKLM "$PreviousKey" "InstallLocation"
+  ${EndIf}
+  ReadRegStr $PreviousVersion HKLM "$PreviousKey" "DisplayVersion"
 FunctionEnd
 
 Section "言舟 Windows 输入法"
@@ -118,6 +124,7 @@ Section "言舟 Windows 输入法"
   repair_existing:
     ; Reconfigure a verified, intact installation without overwriting loaded
     ; binaries. Keep byte-for-byte copies of both metadata files until commit.
+    SetOutPath "$INSTDIR"
     StrCpy $RepairHadInstallation 0
     StrCpy $RepairHadSettings 0
     StrCpy $RepairHadUninstaller 0
@@ -262,19 +269,20 @@ Section "言舟 Windows 输入法"
   CreateShortcut "$SMPROGRAMS\言舟 YANVY\启动言舟引擎.lnk" "$INSTDIR\YANVY-Server.exe" "--serve"
   CreateShortcut "$SMPROGRAMS\言舟 YANVY\使用说明.lnk" "$INSTDIR\TESTING.txt"
   CreateShortcut "$SMPROGRAMS\言舟 YANVY\卸载.lnk" "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayName" "言舟 · YANVY ${YANVY_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayVersion" "${YANVY_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "Publisher" "IDEORIN / fengyuan0601-prog"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayIcon" "$INSTDIR\YANVY-Settings.exe"
-  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "NoModify" 1
-  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "NoRepair" 1
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "DisplayName" "言舟 · YANVY ${YANVY_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "DisplayVersion" "${YANVY_VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "Publisher" "IDEORIN / fengyuan0601-prog"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "DisplayIcon" "$INSTDIR\YANVY-Settings.exe"
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "NoRepair" 1
   IfErrors rollback
   ; New registration and metadata have succeeded. Only now clean exact owned
   ; files from the previously registered, validated directory. Do not run its
   ; uninstaller: it could unregister the new version. Preserve settings and
   ; unknown files; locked components are scheduled for removal on restart.
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev"
   StrCpy $CleanupWarning 0
   ; Retire only the known development shortcuts after a successful install.
   Delete "$SMPROGRAMS\言舟 YANVY 开发测试\言舟设置.lnk"
@@ -401,11 +409,14 @@ Section "言舟 Windows 输入法"
         ; Only claim recovery after the previous registration succeeded. If
         ; restoration is rejected retain both versions for a deliberate repair.
         ClearErrors
-        WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "InstallLocation" "$PreviousDir"
-        WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayVersion" "$PreviousVersion"
-        WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayName" "言舟 · YANVY $PreviousVersion"
-        WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "UninstallString" '$\"$PreviousDir\Uninstall.exe$\"'
-        WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "DisplayIcon" "$PreviousDir\YANVY-Settings.exe"
+        ${If} $PreviousKey != "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+          DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+        ${EndIf}
+        WriteRegStr HKLM "$PreviousKey" "InstallLocation" "$PreviousDir"
+        WriteRegStr HKLM "$PreviousKey" "DisplayVersion" "$PreviousVersion"
+        WriteRegStr HKLM "$PreviousKey" "DisplayName" "言舟 · YANVY $PreviousVersion"
+        WriteRegStr HKLM "$PreviousKey" "UninstallString" '$\"$PreviousDir\Uninstall.exe$\"'
+        WriteRegStr HKLM "$PreviousKey" "DisplayIcon" "$PreviousDir\YANVY-Settings.exe"
         CreateDirectory "$SMPROGRAMS\言舟 YANVY"
         CreateShortcut "$SMPROGRAMS\言舟 YANVY\言舟设置.lnk" "$PreviousDir\YANVY-Settings.exe"
         CreateShortcut "$SMPROGRAMS\言舟 YANVY\启动言舟引擎.lnk" "$PreviousDir\YANVY-Server.exe" "--serve"
@@ -417,7 +428,7 @@ Section "言舟 Windows 输入法"
           Goto rollback_incomplete
         ${EndIf}
         ClearErrors
-        DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev"
+        DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
         Delete "$SMPROGRAMS\言舟 YANVY\言舟设置.lnk"
         Delete "$SMPROGRAMS\言舟 YANVY\启动言舟引擎.lnk"
         Delete "$SMPROGRAMS\言舟 YANVY\使用说明.lnk"
@@ -496,7 +507,7 @@ Function un.onInit
   ${EndIf}
   SetRegView 64
   SetShellVarContext all
-  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev" "InstallLocation"
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY" "InstallLocation"
   ${If} $0 != ""
   ${AndIf} $0 != $INSTDIR
     SetErrorLevel 50
@@ -568,7 +579,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\言舟 YANVY\使用说明.lnk"
   Delete "$SMPROGRAMS\言舟 YANVY\卸载.lnk"
   RMDir "$SMPROGRAMS\言舟 YANVY"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev"
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
   Delete /REBOOTOK "$INSTDIR\Uninstall.exe"
   Delete /REBOOTOK "$INSTDIR\Uninstall-core.exe"
   RMDir "$INSTDIR"

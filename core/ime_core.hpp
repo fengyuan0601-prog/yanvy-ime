@@ -28,7 +28,7 @@ class Engine {
   Engine(const Engine&) = delete;
   Engine& operator=(const Engine&) = delete;
   void SelectSchema(const std::string& id);
-  Snapshot Key(int keycode, int modifiers = 0);
+  Snapshot Key(int keycode, int modifiers = 0, bool finalize_wubi = true);
   Snapshot TypeAscii(const std::string& keys);
   Snapshot State();
   Snapshot Clear();

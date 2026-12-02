@@ -16,7 +16,7 @@ import uuid
 import winreg
 
 ROOT=Path(__file__).resolve().parents[1]
-PRODUCT_KEY=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev'
+PRODUCT_KEY=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY'
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -34,7 +34,7 @@ def main():
     read_ini.restype=ctypes.c_uint32
     scenarios=('x86-check-failure','check-failure','check-crash','registration-failure','rollback-failure',
                'rollback-unregister-failure','legacy-registration-failure','legacy-rollback-failure',
-               'success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
+               'success','legacy-key-success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
                'repair-success','repair-relocate','repair-register-failure','repair-metadata-failure',
                'repair-locked-dll','repair-missing-uninstaller','repair-without-verification','settings-entries-warning')
     if a.scenario and not set(a.scenario).issubset(scenarios):parser.error('Unknown scenario')
@@ -46,8 +46,9 @@ def main():
         # version directory before invoking the NSIS payload.
         if scenario!='wrong-runtime-target':new.mkdir()
         key_path='Software\\YANVY-Installer-Fixture\\'+uuid.uuid4().hex
-        def read_key(name):
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,key_path,0,winreg.KEY_READ|winreg.KEY_WOW64_64KEY) as key:return winreg.QueryValueEx(key,name)[0]
+        previous_key_path=key_path+'-legacy' if scenario in ('legacy-key-success','legacy-registration-failure') else key_path
+        def read_key(name,path=key_path):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,path,0,winreg.KEY_READ|winreg.KEY_WOW64_64KEY) as key:return winreg.QueryValueEx(key,name)[0]
         for folder in (stage,old):
             for name in ('YANVY-Server.exe','YANVY-Setup.exe','YANVY-Settings.exe','YANVY-Check-x86.exe','Uninstall.exe'):shutil.copy2(a.fixture_binary,folder/name)
             (folder/'YANVY-INSTALL-MARKER.txt').write_text('YANVY fixture\n')
@@ -91,7 +92,7 @@ def main():
         (root/'stage-uninstall.nsh').write_text('\n'.join('Delete /REBOOTOK "$INSTDIR\\'+p.name+'"' for p in stage.iterdir())+'\n')
         source=(ROOT/'platforms/windows/installer/yanvy.nsi').read_text(encoding='utf-8-sig')
         assert PRODUCT_KEY in source
-        source=source.replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ')
+        source=source.replace(PRODUCT_KEY+'-dev',key_path+'-legacy').replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ')
         source=source.replace('$SMPROGRAMS',str(root/'shortcuts'))
         runtime='$PROGRAMFILES64\\YANVY\\${YANVY_VERSION}'
         assert source.count(runtime)==2
@@ -107,7 +108,7 @@ def main():
         installer=root/'transaction.exe'
         subprocess.run([str(a.makensis),'/V2',f'/DSTAGE={stage}',f'/DOUTPUT={installer}',str(script)],check=True,timeout=30)
         if scenario!='rollback-unregister-failure':
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,key_path,0,winreg.KEY_WRITE|winreg.KEY_WOW64_64KEY) as key:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,previous_key_path,0,winreg.KEY_WRITE|winreg.KEY_WOW64_64KEY) as key:
                 winreg.SetValueEx(key,'InstallLocation',0,winreg.REG_SZ,str(new if repairing else old));winreg.SetValueEx(key,'DisplayVersion',0,winreg.REG_SZ,'0.1.0-rc.1' if repairing else 'fixture-old')
         env=dict(os.environ,YANVY_SETUP_TEMP_READY='1',YANVY_PREVIOUS_CAN_CLEAN='1',TEMP=str(a.temp_dir.resolve()),TMP=str(a.temp_dir.resolve()))
         env['YANVY_DATA_LOCATION']=str(root/('词库 📝' if scenario=='unicode-success' else 'new data'))
@@ -164,9 +165,9 @@ def main():
             assert (old/'YANVY-Setup.exe').exists() and (old/'Uninstall.exe').exists()
             assert not (new/'YANVY-Setup.exe').exists()
         elif scenario in ('registration-failure','legacy-registration-failure','metadata-failure'):
-            assert read_key('InstallLocation')==str(old)
+            assert read_key('InstallLocation',previous_key_path)==str(old)
             assert (old/'YANVY-Setup.exe').exists() and (old/'Uninstall.exe').exists()
-            assert read_key('DisplayVersion')=='fixture-old'
+            assert read_key('DisplayVersion',previous_key_path)=='fixture-old'
             assert (new/'fixture-trace.txt').read_text()=='check\nregister\nunregister\n'+('restore\n' if scenario in ('registration-failure','metadata-failure') else '')
             if scenario=='metadata-failure':assert not (new/'settings.ini').exists() and not (new/'installation.ini').exists()
         elif scenario.startswith('rollback-') or scenario=='legacy-rollback-failure':
@@ -183,6 +184,10 @@ def main():
             assert {p.name:p.read_bytes() for p in old.iterdir()}==previous_files, 'retirement failure removed files still referenced by the previous registration'
         else:
             assert not old_trace and read_key('InstallLocation')==str(new)
+            if scenario=='legacy-key-success':
+                try:read_key('InstallLocation',previous_key_path)
+                except FileNotFoundError:pass
+                else:raise AssertionError('old uninstall key survived a successful upgrade')
             assert (new/'fixture-trace.txt').read_text()=='check\nregister\nretire\n'
             if scenario=='unicode-success':
                 data=ctypes.create_unicode_buffer(32768)
@@ -216,8 +221,9 @@ def main():
             except FileNotFoundError:pass
             else:raise AssertionError('fixture uninstall key was not removed')
         assert (old/'settings.ini').read_text().endswith('unknown=preserve-only-in-old\n')
-        try:winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER,key_path,winreg.KEY_WOW64_64KEY)
-        except FileNotFoundError:pass
+        for path in {key_path,previous_key_path}:
+            try:winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER,path,winreg.KEY_WOW64_64KEY)
+            except FileNotFoundError:pass
         print(scenario+': PASS (isolated callback/registry fixture)')
     print('Fixture evidence retained at '+str(base))
 

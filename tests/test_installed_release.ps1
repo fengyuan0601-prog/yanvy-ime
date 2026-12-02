@@ -14,10 +14,11 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
   throw 'The machine phase requires an already elevated test runner.'
 }
 
-$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev'
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\YANVY'
+$legacyUninstallKey = "$uninstallKey-dev"
 $machine = Join-Path $env:ProgramFiles 'YANVY'
 if (Test-Path -LiteralPath $machine) { throw 'Expected a clean runner without YANVY files' }
-if (Test-Path -LiteralPath $uninstallKey) { throw 'Expected a clean runner without a YANVY registration' }
+if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $legacyUninstallKey)) { throw 'Expected a clean runner without a YANVY registration' }
 
 $installerFile = Get-Item -LiteralPath $Installer
 $version = $installerFile.VersionInfo.FileVersion
@@ -103,7 +104,8 @@ function Test-MachineRegistration([string]$Id, [string]$Runtime) {
 
 function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$DataRoot, [pscredential]$User) {
   $runtime = Join-Path $machine $ExpectedVersion
-  $registration = Get-ItemProperty -LiteralPath $uninstallKey
+  $key = if ($ExpectedVersion -eq "0.1.6") { $legacyUninstallKey } else { $uninstallKey }
+  $registration = Get-ItemProperty -LiteralPath $key
   if ($registration.DisplayVersion -ne $ExpectedVersion -or $registration.InstallLocation -ne $runtime) {
     throw "$Prefix registered the wrong runtime"
   }

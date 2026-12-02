@@ -33,6 +33,9 @@ struct PhraseDialog {
       if(LOWORD(wp)==IDOK){
         wchar_t code[161]{},text[81]{};GetWindowTextW(self->code,code,161);GetWindowTextW(self->text,text,81);CharLowerBuffW(code,DWORD(wcslen(code)));
         auto schema=SendMessageW(self->scheme,CB_GETCURSEL,0,0);
+        if(schema==0&&(wcslen(code)>4||std::wstring(code).find_first_not_of(L"abcdefghijklmnopqrstuvwxyz")!=std::wstring::npos)){
+          self->error=L"五笔 86 的触发编码需要 1–4 个字母。";InvalidateRect(window,nullptr,TRUE);return 0;
+        }
         if(schema<0||!LocalLearning::Code(Utf8(code))||!LocalLearning::Text(Utf8(text),true)){self->error=L"请输入 a–z、分号或单引号编码，以及 1–80 字的词句。";InvalidateRect(window,nullptr,TRUE);return 0;}
         LocalLearning learning(self->root);
         if(!learning.Remember(uint32_t(schema),Utf8(code),Utf8(text),true)){self->error=L"未能保存，请检查本地目录权限或已有数据。";InvalidateRect(window,nullptr,TRUE);return 0;}

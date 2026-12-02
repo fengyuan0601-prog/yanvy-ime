@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Loads the TSF DLL in this process architecture without system registration.
 #include "ids.hpp"
+#include "display_attribute.hpp"
 #include "msctf_compat.hpp"
 #include "protocol.hpp"
 #include <wrl/client.h>
@@ -21,7 +22,13 @@ int wmain(int argc,wchar_t** argv) {
       if (SUCCEEDED(get_factory(yanvy::kService,IID_IClassFactory,reinterpret_cast<void**>(factory.GetAddressOf()))) &&
           SUCCEEDED(factory->CreateInstance(nullptr,IID_ITfTextInputProcessorEx,reinterpret_cast<void**>(service.GetAddressOf())))) {
         Microsoft::WRL::ComPtr<ITfKeyEventSink> keys;
-        if (SUCCEEDED(service.As(&keys))) result=0;
+        Microsoft::WRL::ComPtr<ITfDisplayAttributeProvider> provider;
+        Microsoft::WRL::ComPtr<ITfDisplayAttributeInfo> attribute;
+        TF_DISPLAYATTRIBUTE style{};
+        if (SUCCEEDED(service.As(&keys)) && SUCCEEDED(service.As(&provider)) &&
+            SUCCEEDED(provider->GetDisplayAttributeInfo(yanvy::kPreeditAttribute,attribute.GetAddressOf())) &&
+            SUCCEEDED(attribute->GetAttributeInfo(&style)) &&
+            style.lsStyle==TF_LS_SOLID && style.bAttr==TF_ATTR_INPUT) result=0;
       }
       service.Reset();factory.Reset();
       if (can_unload()!=S_OK) result=1;

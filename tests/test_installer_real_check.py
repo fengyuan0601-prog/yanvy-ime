@@ -16,7 +16,7 @@ import uuid
 import winreg
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCT_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY-dev'
+PRODUCT_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY'
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -57,7 +57,7 @@ def main():
         lines+=['RMDir "$INSTDIR\\'+str(d.relative_to(stage)).replace('/','\\')+'"' for d in directories]
         (root/'stage-uninstall.nsh').write_text('\n'.join(lines)+'\n')
         source=(ROOT/'platforms/windows/installer/yanvy.nsi').read_text(encoding='utf-8-sig')
-        source=source.replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ').replace('$SMPROGRAMS',str(root/'shortcuts'))
+        source=source.replace(PRODUCT_KEY+'-dev',key_path+'-legacy').replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ').replace('$SMPROGRAMS',str(root/'shortcuts'))
         runtime='$PROGRAMFILES64\\YANVY\\${YANVY_VERSION}'
         assert source.count(runtime)==2
         source=source.replace(runtime,str(target))

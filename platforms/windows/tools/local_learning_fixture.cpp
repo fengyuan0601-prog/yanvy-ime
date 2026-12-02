@@ -52,6 +52,7 @@ int wmain(int argc,wchar_t** argv){
     Check(data.Remove(data.Suggest(1,"ceshi")[0])&&data.Suggest(1,"ceshi").empty(),"remove one phrase without removing others");
     for(auto scope:{IS_PASSWORD,IS_PRIVATE,IS_NUMERIC_PIN,IS_NUMERIC_PASSWORD,IS_LOGINNAME,IS_EMAIL_SMTPEMAILADDRESS,IS_TELEPHONE_FULLTELEPHONENUMBER})Check(!yanvy::LearnableScope(scope),"sensitive input scope excluded");
     Check(yanvy::LearnableScope(IS_TEXT)&&!yanvy::LearnableScope(IS_DEFAULT),"explicit prose only, default scope excluded");
+    Check(!data.Remember(0,"abcde",u8"测试词句",true),"manual Wubi code must fit four keys");
     {
       ime::Engine rime(shared.u8string(),profile.u8string());yanvy::PersonalizedEngine engine(rime,root);
       uint16_t receipt=0;
@@ -130,9 +131,9 @@ int wmain(int argc,wchar_t** argv){
       engine.Clear();
       Check(!engine.Confirm(receipt)&&data.Suggest(1,"wojintianyoukong")[0].count==1,"focus clearing discards unacknowledged learning");
       engine.Clear();type("zhongguo");
-      HANDLE held=CreateMutexW(nullptr,TRUE,(L"Global\\YANVY.LocalLearning."+yanvy::UserSid()).c_str());
+      yanvy::FileLease held;Check(held.Acquire(root/L"learning.lock")==ERROR_SUCCESS,"private file lease");
       auto start=std::chrono::steady_clock::now();s=press(' ');auto elapsed=std::chrono::steady_clock::now()-start;
-      ReleaseMutex(held);CloseHandle(held);
+      held.Release();
       Check(!s.commit.empty()&&elapsed<std::chrono::milliseconds(300),"busy disk writer never blocks a commit");
       Check(engine.FlushLearning(),"queued selection persists after writer unlock");
       for(uint32_t schema=0;schema<ime::kSchemaCount;++schema){

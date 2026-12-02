@@ -22,6 +22,7 @@ class CandidateView {
   int RowsTop() const;
   int RowHeight() const { return D(std::max(30,font_size_+14)); }
   int Height() const;
+  int row_heights_[10]{};
   void ClearFonts();
   void CreateFonts();
   HFONT primary_=nullptr,strong_=nullptr,caption_=nullptr,small_=nullptr;

@@ -25,6 +25,8 @@ BEGIN
       VALUE "ProductName", "YANVY\0"
       VALUE "ProductVersion", "@YANVY_VERSION@\0"
       VALUE "SourceCommit", "@YANVY_SOURCE_COMMIT@\0"
+      VALUE "Compiler", "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@\0"
+      VALUE "WindowsSDK", "@CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION@\0"
     END
   END
   BLOCK "VarFileInfo"

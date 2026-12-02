@@ -27,11 +27,11 @@
 
 代表性真实运行截图：
 
-![输入方式](images/0.1.5/settings-input.png)
+![输入方式](images/0.1.5/settings-input.jpg)
 
-![夜航主题与大字号预览](images/0.1.5/settings-appearance-dark.png)
+![夜航主题与大字号预览](images/0.1.5/settings-appearance-dark.jpg)
 
-![安装准备页](images/0.1.5/installer-ready.png)
+![安装准备页](images/0.1.5/installer-ready.jpg)
 
 ## 自动检查与范围
 

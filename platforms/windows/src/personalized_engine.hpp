@@ -35,6 +35,13 @@ class PersonalizedEngine {
 
   ime::Snapshot State() const { return Display(); }
 
+  ime::Snapshot ReplayCode(int key) {
+    pending_.reset();
+    raw_=engine_.Key(key,0,false);
+    ResetMenu();
+    return raw_;
+  }
+
   InputResult Key(int key, uint32_t modifiers, uint16_t receipt=0) {
     return Process(key, modifiers, receipt, false);
   }
@@ -208,7 +215,13 @@ class PersonalizedEngine {
       if (key < 0 || size_t(key) >= raw_.candidates.size()) return Handled();
       raw_ = engine_.SelectCandidateOnPage(size_t(key));
     } else {
-      raw_ = engine_.Key(key, int(modifiers));
+      bool finalize_wubi=true;
+      if(allowed&&Schema()==0&&was_at_end&&code.size()==3&&
+          modifiers==0&&key>='a'&&key<='z'){
+        auto full_code=code+static_cast<char>(key);
+        finalize_wubi=learning_.Suggest(0,full_code).empty();
+      }
+      raw_ = engine_.Key(key, int(modifiers),finalize_wubi);
     }
     return Finish(code, preedit, cursor, was_at_end, allowed, receipt, revision, select ? 0 : key);
   }

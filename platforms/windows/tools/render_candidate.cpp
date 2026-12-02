@@ -39,7 +39,21 @@ static int CheckLayout(){
     for(uint32_t i=0;i<count;++i)if(!reachable[i]){ReleaseDC(nullptr,dc);return 2;}
     if(view.HitTest({size.cx/2,size.cy},bounds)!=-1){ReleaseDC(nullptr,dc);return 3;}
   }
+  for(int font:{12,18,32}){
+    yanvy::Response sample;sample.count=1;
+    wcscpy_s(sample.candidates[0],L"你好");
+    yanvy::CandidateView view;
+    view.Set(sample,1,false,{font,1},96);
+    const auto brief=view.Measure(dc,540,480);
+    std::fill_n(sample.candidates[0],80,L'舟');sample.candidates[0][80]=0;
+    view.Set(sample,1,false,{font,1},96);
+    const auto wrapped=view.Measure(dc,540,480);
+    if(wrapped.cy<=brief.cy||wrapped.cy>480){ReleaseDC(nullptr,dc);return 8;}
+    RECT bounds{0,0,wrapped.cx,wrapped.cy};
+    if(view.HitTest({100,wrapped.cy-48},bounds)!=0){ReleaseDC(nullptr,dc);return 9;}
+  }
   ReleaseDC(nullptr,dc);
+  std::cout<<"Three 80-character candidate wrap checks passed.\n";
   std::cout<<"48 candidate layouts: fit work area and every candidate remains clickable\n";return 0;
 }
 

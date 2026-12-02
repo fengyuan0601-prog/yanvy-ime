@@ -7,7 +7,7 @@ namespace yanvy {
 class CandidateWindow {
  public:
   ~CandidateWindow();
-  void Update(HINSTANCE module, const std::filesystem::path& root, const Response& state,
+  void Update(HINSTANCE module, Appearance appearance, const Response& state,
               uint32_t schema, bool ascii, RECT caret, bool transient, std::function<void(int)> select,std::function<void()> configure);
   void Hide();
  private:

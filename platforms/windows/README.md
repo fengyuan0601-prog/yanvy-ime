@@ -1,6 +1,6 @@
 # Windows 原生输入法
 
-0.2.0 面向 Windows 11 x64 桌面系统。[0.2.0 发行与验证](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.0) 记录了 CI 安装器 worker 的全新安装与升级验证。桌面 UAC、输入法列表可见性和不同应用的输入体验需要独立验证。
+当前开发分支处理 0.2.1 的独立审计，修复范围见 [审计修复与验收](../../docs/AUDIT-0.2.1.md)。已公开的 0.2.0 面向 Windows 11 x64 桌面系统，其发行页记录全新安装和升级的机器工作进程验证。[0.2.0 发行与验证](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.0)
 
 0.1.6 是早期权限修复版。[正式发行](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.1.6)。发行源码 Windows/Linux CI 已通过；本机实际最终包窗口与数据准备、同包重用、安全清理通过。普通双击也可能受账户、兼容性标志或 UAC 状态影响，新版核验实际权限并尝试交回普通用户桌面，补充明确诊断。另一台电脑实装、真实管理员源进程/跨管理员凭据转交和完整机器升级卸载尚未验收，安装包未签名。见 [安装修复记录](../../docs/INSTALLER-0.1.6.md)。0.1.5 原有 UI 与用户总体确认作为历史记录保留。
 
@@ -10,7 +10,7 @@
 
 rc.1 增加全拼、小鹤双拼、自然码双拼、微软双拼的可见选择。rc.3 中点击候选窗顶部方案名可在五笔与已选拼音之间切换；具体全拼/双拼类型仍在言舟设置选择。Ctrl+Space 增加 TSF 快捷键注册，实际兼容和冲突仍需实机验证。固定方案来源、许可与哈希均保留。
 
-引擎沿用现有核心和固定词库，创建会话前的策略门没有移除。TSF 复用及适配来源在 `third_party/weasel/PROVENANCE.md`，Windows 前端组合按 GPL-3.0-or-later。官方 Rime SDK 的额外插件及组合许可在 `third_party/windows-runtime/README.md`，产品不请求加载这些插件。
+引擎沿用固定词库和会话创建验证。Windows 发行工作流用官方 SDK 的头文件与导入库构建前端，从固定上游提交另编译无可选插件的运行 DLL。TSF 复用来源与 GPL-3.0-or-later 许可见 [Weasel 来源](../../third_party/weasel/PROVENANCE.md)。
 
 ## 构建
 

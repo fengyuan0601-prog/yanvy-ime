@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "ime_core.hpp"
 #include "runtime_profile.hpp"
+#include "file_lease.hpp"
 #include "personalized_engine.hpp"
 #include "version.hpp"
 #include <algorithm>
@@ -95,6 +96,72 @@ struct LegacyBridges {
     for (auto& item:items) if (item.thread) { WaitForSingleObject(item.thread,INFINITE);CloseHandle(item.thread); }
   }
 };
+// Keep a second endpoint waiting while the engine serializes the current
+// request. The listener names stay occupied until the broker stops.
+class EngineListeners {
+  struct Slot {
+    HANDLE handle=INVALID_HANDLE_VALUE;
+    OVERLAPPED connect{};
+    bool waiting=false,pending=false;
+    ~Slot(){
+      if(handle!=INVALID_HANDLE_VALUE){
+        if(pending){CancelIoEx(handle,&connect);DWORD ignored=0;GetOverlappedResult(handle,&connect,&ignored,TRUE);}
+        CloseHandle(handle);
+      }
+      if(connect.hEvent)CloseHandle(connect.hEvent);
+    }
+    bool Listen(){
+      if(waiting)return true;
+      ResetEvent(connect.hEvent);
+      const BOOL result=ConnectNamedPipe(handle,&connect);
+      const auto error=GetLastError();
+      pending=!result&&error==ERROR_IO_PENDING;
+      waiting=result||pending||error==ERROR_PIPE_CONNECTED;
+      if(waiting&&!pending)SetEvent(connect.hEvent);
+      return waiting;
+    }
+  };
+  static constexpr size_t kSlots=2;
+  std::array<Slot,kSlots> slots_;
+ public:
+  bool Open(SECURITY_ATTRIBUTES& security){
+    const auto name=yanvy::PipeName();
+    for(size_t i=0;i<slots_.size();++i){
+      auto& slot=slots_[i];
+      if(slot.handle==INVALID_HANDLE_VALUE)slot.handle=CreateNamedPipeW(name.c_str(),
+          PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED|(i==0?FILE_FLAG_FIRST_PIPE_INSTANCE:0),
+          PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,DWORD(slots_.size()),
+          sizeof(yanvy::Response),sizeof(yanvy::Request),500,&security);
+      if(slot.handle!=INVALID_HANDLE_VALUE&&!slot.connect.hEvent)
+        slot.connect.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+      if(i==0&&!slot.connect.hEvent)return false;
+    }
+    return true;
+  }
+  HANDLE Accept(HANDLE stop){
+    HANDLE events[kSlots+1]={stop};
+    Slot* ready[kSlots]={};
+    DWORD count=1;
+    for(auto& slot:slots_){
+      if(!slot.connect.hEvent||!slot.Listen())continue;
+      ready[count-1]=&slot;
+      events[count++]=slot.connect.hEvent;
+    }
+    if(count==1)return INVALID_HANDLE_VALUE;
+    const auto result=WaitForMultipleObjects(count,events,FALSE,INFINITE);
+    if(result<WAIT_OBJECT_0+1||result>=WAIT_OBJECT_0+count)return INVALID_HANDLE_VALUE;
+    auto& slot=*ready[result-WAIT_OBJECT_0-1];
+    slot.waiting=false;
+    if(slot.pending){
+      slot.pending=false;
+      DWORD ignored=0;
+      if(!GetOverlappedResult(slot.handle,&slot.connect,&ignored,FALSE)){
+        DisconnectNamedPipe(slot.handle);return INVALID_HANDLE_VALUE;
+      }
+    }
+    return slot.handle;
+  }
+};
 int Serve(const std::filesystem::path& test_profile = {}) {
   const auto sid = yanvy::UserSid();
   if (sid.empty()) return 2;
@@ -127,51 +194,37 @@ int Serve(const std::filesystem::path& test_profile = {}) {
     const auto data_root=yanvy::InstalledDataRoot(root);
     if(data_root.empty())throw std::runtime_error("Invalid installed data location.");
     auto user=yanvy::UserDataRoot();
+    if(test_profile.empty())yanvy::MigrateLegacyUserData(user);
     auto profile=test_profile.empty()?user/yanvy::kVersion/L"profile":test_profile;
     if(test_profile.empty()&&user.empty())throw std::runtime_error("User data directory unavailable.");
-    auto lock_name=std::wstring(L"Global\\YANVY.Profile.")+sid;
-    HANDLE profile_lock=CreateMutexW(nullptr,FALSE,lock_name.c_str());
-    if(!profile_lock)throw std::runtime_error("Cannot lock user profile.");
-    DWORD wait=WaitForSingleObject(profile_lock,30000);
-    if(wait!=WAIT_OBJECT_0&&wait!=WAIT_ABANDONED){CloseHandle(profile_lock);throw std::runtime_error("Cannot lock user profile.");}
-    struct LockGuard{HANDLE handle;~LockGuard(){if(handle){ReleaseMutex(handle);CloseHandle(handle);}}} guard{profile_lock};
+    const auto profile_parent=profile.parent_path();
+    if(!yanvy::PlainLocalPath(profile_parent))throw std::runtime_error("Invalid profile directory.");
+    std::filesystem::create_directories(profile_parent);
+    yanvy::FileLease profile_lock;
+    if(profile_lock.Acquire(profile_parent/L"profile.lock",true,30000)!=ERROR_SUCCESS)
+      throw std::runtime_error("Cannot lock user profile.");
     yanvy::PrepareUserProfile(data_root,profile);
     ime::Engine rime((data_root / L"data").u8string(), profile.u8string());
     yanvy::PersonalizedEngine engine(rime,test_profile.empty()?user:test_profile.parent_path());
-    ReleaseMutex(profile_lock);CloseHandle(profile_lock);guard.handle=nullptr;
+    profile_lock.Release();
     // Windows owns the input indicator and the TSF Chinese/English button.
     // The engine must not create a second, independent notification icon.
     LegacyBridges bridges{stop};
     if (!bridges.Start(&sa)) { SetEvent(stop);result=5; }
     GUID owner{};
     std::string schema = "wubi86";
-    struct PipeGuard { HANDLE value=INVALID_HANDLE_VALUE; ~PipeGuard(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);} } listener;
+    EngineListeners listeners;
     while (WaitForSingleObject(stop, 0) != WAIT_OBJECT_0) {
-      if(listener.value==INVALID_HANDLE_VALUE)listener.value = CreateNamedPipeW(yanvy::PipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-          PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
-          sizeof(yanvy::Response), sizeof(yanvy::Request), 500, &sa);
-      const HANDLE pipe=listener.value;
-      if(pipe==INVALID_HANDLE_VALUE){
+      if(!listeners.Open(sa)){
         if(WaitForSingleObject(stop,250)==WAIT_OBJECT_0)break;
         continue;
       }
-      OVERLAPPED ov{};
-      ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-      if(!ov.hEvent){result=4;break;}
-      BOOL connected = ConnectNamedPipe(pipe, &ov);
-      const DWORD error = GetLastError();
-      if (!connected && error == ERROR_PIPE_CONNECTED) connected = TRUE;
-      if (!connected && error == ERROR_IO_PENDING) {
-        HANDLE handles[] = {stop, ov.hEvent};
-        connected = WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
+      const HANDLE pipe=listeners.Accept(stop);
+      if(pipe==INVALID_HANDLE_VALUE){
+        if(WaitForSingleObject(stop,10)==WAIT_OBJECT_0)break;
+        continue;
       }
-      if (!connected && error == ERROR_IO_PENDING) {
-        CancelIoEx(pipe, &ov);
-        DWORD ignored = 0;
-        GetOverlappedResult(pipe, &ov, &ignored, TRUE);
-      }
-      CloseHandle(ov.hEvent);
-      if (connected) {
+      {
         yanvy::Request q;
         yanvy::Response r;
         if (yanvy::Transfer(pipe, &q, sizeof(q), false, 1000) &&
@@ -190,6 +243,10 @@ int Serve(const std::filesystem::path& test_profile = {}) {
               r = Pack(owns ? engine.Clear() : ime::Snapshot{});
             } else if (owns && q.op == yanvy::Op::State) {
               r = Pack(engine.State());
+            } else if(owns&&q.op==yanvy::Op::ReplayCode&&!q.modifiers&&
+                      ((q.key>='a'&&q.key<='z')||q.key=='\'')){
+              const auto restored=engine.ReplayCode(int(q.key));
+              if(restored.handled&&restored.commit.empty())r=Pack(restored);
             } else if (owns && q.op == yanvy::Op::ConfirmCommit && q.key &&
                        q.key <= yanvy::kKeyCodeMask && !q.modifiers) {
               if (engine.Confirm(uint16_t(q.key))) r.ok = yanvy::kResponseOk;
