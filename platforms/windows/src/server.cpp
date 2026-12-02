@@ -42,13 +42,14 @@ struct LegacyBridge {
   static DWORD WINAPI Run(void* value) {
     auto& self = *static_cast<LegacyBridge*>(value);
     const auto name = yanvy::ObjectNameForVersion(L"\\\\.\\pipe\\",self.version);
+    HANDLE pipe=INVALID_HANDLE_VALUE;
     while (WaitForSingleObject(self.stop,0) != WAIT_OBJECT_0) {
-      HANDLE pipe = CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED|FILE_FLAG_FIRST_PIPE_INSTANCE,
+      if(pipe==INVALID_HANDLE_VALUE)pipe = CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED|FILE_FLAG_FIRST_PIPE_INSTANCE,
           PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,
           sizeof(yanvy::Response),sizeof(yanvy::Request),500,self.security);
       if (pipe == INVALID_HANDLE_VALUE) { if (WaitForSingleObject(self.stop,500)==WAIT_OBJECT_0) break; continue; }
       OVERLAPPED ov{};ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-      if (!ov.hEvent) { CloseHandle(pipe); if (WaitForSingleObject(self.stop,500)==WAIT_OBJECT_0) break; continue; }
+      if (!ov.hEvent) break;
       BOOL connected=ConnectNamedPipe(pipe,&ov);const DWORD error=GetLastError();
       if (!connected&&error==ERROR_PIPE_CONNECTED) connected=TRUE;
       if (!connected&&error==ERROR_IO_PENDING) {
@@ -72,8 +73,9 @@ struct LegacyBridge {
           }
         }
       }
-      DisconnectNamedPipe(pipe);CloseHandle(pipe);
+      DisconnectNamedPipe(pipe);
     }
+    if(pipe!=INVALID_HANDLE_VALUE)CloseHandle(pipe);
     return 0;
   }
 };
@@ -102,15 +104,23 @@ int Serve(const std::filesystem::path& test_profile = {}) {
   const std::wstring sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;" + sid + L")S:(ML;;NW;;;LW)";
   if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) return 3;
   SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
-  HANDLE singleton = CreateMutexW(&sa, TRUE, yanvy::ObjectName(L"Local\\Broker-").c_str());
+  PSECURITY_DESCRIPTOR control_sd=nullptr;
+  if(!ConvertStringSecurityDescriptorToSecurityDescriptorW((L"D:P(A;;GA;;;SY)(A;;GA;;;"+sid+L")S:(ML;;NW;;;ME)").c_str(),
+      SDDL_REVISION_1,&control_sd,nullptr)){LocalFree(sd);return 3;}
+  struct FreeControl { HLOCAL value; ~FreeControl(){LocalFree(value);} } free_control{control_sd};
+  SECURITY_ATTRIBUTES control{sizeof(control),control_sd,FALSE};
+  HANDLE singleton = CreateMutexW(&control, TRUE, yanvy::ObjectName(L"Local\\Broker-").c_str());
   DWORD mutex_error = GetLastError();
   if (!singleton || mutex_error == ERROR_ALREADY_EXISTS) {
     if (singleton) CloseHandle(singleton);
     LocalFree(sd);
     return 0;
   }
-  HANDLE stop = CreateEventW(&sa, TRUE, FALSE, yanvy::ObjectName(L"Local\\Stop-").c_str());
-  if (!stop) { ReleaseMutex(singleton);CloseHandle(singleton);LocalFree(sd);return 3; }
+  HANDLE stop = CreateEventW(&control, TRUE, FALSE, yanvy::ObjectName(L"Local\\Stop-").c_str());
+  if(!stop||GetLastError()==ERROR_ALREADY_EXISTS){
+    if(stop)CloseHandle(stop);
+    ReleaseMutex(singleton);CloseHandle(singleton);LocalFree(sd);return 3;
+  }
   int result = 0;
   try {
     const auto root = yanvy::ModuleDir();
@@ -135,13 +145,19 @@ int Serve(const std::filesystem::path& test_profile = {}) {
     if (!bridges.Start(&sa)) { SetEvent(stop);result=5; }
     GUID owner{};
     std::string schema = "wubi86";
+    struct PipeGuard { HANDLE value=INVALID_HANDLE_VALUE; ~PipeGuard(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);} } listener;
     while (WaitForSingleObject(stop, 0) != WAIT_OBJECT_0) {
-      HANDLE pipe = CreateNamedPipeW(yanvy::PipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      if(listener.value==INVALID_HANDLE_VALUE)listener.value = CreateNamedPipeW(yanvy::PipeName().c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
           PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
           sizeof(yanvy::Response), sizeof(yanvy::Request), 500, &sa);
-      if (pipe == INVALID_HANDLE_VALUE) { result = 4; break; }
+      const HANDLE pipe=listener.value;
+      if(pipe==INVALID_HANDLE_VALUE){
+        if(WaitForSingleObject(stop,250)==WAIT_OBJECT_0)break;
+        continue;
+      }
       OVERLAPPED ov{};
       ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      if(!ov.hEvent){result=4;break;}
       BOOL connected = ConnectNamedPipe(pipe, &ov);
       const DWORD error = GetLastError();
       if (!connected && error == ERROR_PIPE_CONNECTED) connected = TRUE;
@@ -206,7 +222,6 @@ int Serve(const std::filesystem::path& test_profile = {}) {
         }
       }
       DisconnectNamedPipe(pipe);
-      CloseHandle(pipe);
     }
   } catch (...) { result = 5; }
   if (stop) CloseHandle(stop);

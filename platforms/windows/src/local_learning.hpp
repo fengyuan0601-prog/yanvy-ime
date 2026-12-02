@@ -27,6 +27,11 @@ struct LearnedPhrase {
 class LocalLearning {
  public:
   explicit LocalLearning(std::filesystem::path root):root_(std::move(root)){}
+  // Serialize preference changes with queued writes. After a successful
+  // pause, an in-flight confirmation cannot still publish a new snapshot.
+  static bool UpdateSettings(const std::filesystem::path& root,const std::function<bool()>& update){
+    try{Guard lock(root);return update();}catch(...){return false;}
+  }
   std::filesystem::path Directory() const {return root_/L"local-learning";}
   std::filesystem::path File() const {return Directory()/L"phrases-v1.dat";}
   static bool Code(const std::string& code) {

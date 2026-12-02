@@ -49,24 +49,35 @@ inline Response SettingsLaunchResponse(const Request& request,const std::filesys
   }catch(...){response.handled=static_cast<uint32_t>(E_FAIL);}
   return response;
 }
-inline HRESULT VerifySettingsPipeServer(HANDLE pipe){
+inline HRESULT VerifyBrokerPipeServer(HANDLE pipe, bool for_settings){
   ULONG pid=0;if(!GetNamedPipeServerProcessId(pipe,&pid)||!pid)return E_ACCESSDENIED;
   DWORD server_session=0,own_session=0;
   if(!ProcessIdToSessionId(pid,&server_session)||!ProcessIdToSessionId(GetCurrentProcessId(),&own_session)||server_session!=own_session)return E_ACCESSDENIED;
-  HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);if(!process)return HRESULT_FROM_WIN32(GetLastError());
+  HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);if(!process)return HRESULT_FROM_WIN32(GetLastError());
   struct ProcessGuard{HANDLE value;~ProcessGuard(){CloseHandle(value);}} process_guard{process};
   wchar_t image[32768]{};DWORD length=DWORD(std::size(image));
   if(!QueryFullProcessImageNameW(process,0,image,&length))return HRESULT_FROM_WIN32(GetLastError());
   const std::filesystem::path executable(image);
   if(_wcsicmp(executable.filename().c_str(),L"YANVY-Server.exe"))return E_ACCESSDENIED;
-  HRESULT hr=ValidateSettingsRoot(executable.parent_path());if(FAILED(hr))return hr;
+  const auto root=executable.parent_path();
+  if(!VersionDirectoryName(root.filename().wstring())||!MachineRuntimeShape(root))return E_ACCESSDENIED;
+  // Authenticate the actual executable and its protected directory chain.
+  // Per-request checks must not walk dictionaries or other unrelated files.
+  HRESULT hr=ValidateMachineAncestors(root.parent_path().parent_path());if(FAILED(hr))return hr;
+  hr=ValidateMachineObject(root.parent_path());if(FAILED(hr))return hr;
+  hr=ValidateMachineObject(root);if(FAILED(hr))return hr;
+  hr=ValidateMachineObject(executable);if(FAILED(hr))return hr;
+  if(for_settings){hr=ValidateSettingsRoot(root);if(FAILED(hr))return hr;}
   HANDLE token=nullptr;if(!OpenProcessToken(process,TOKEN_QUERY,&token))return HRESULT_FROM_WIN32(GetLastError());
   struct TokenGuard{HANDLE value;~TokenGuard(){CloseHandle(value);}} token_guard{token};
   SettingsToken context;hr=ReadSettingsToken(token,context);if(FAILED(hr)||!OrdinarySettingsToken(context))return FAILED(hr)?hr:E_ACCESSDENIED;
   DWORD size=0;GetTokenInformation(token,TokenUser,nullptr,0,&size);std::vector<BYTE> user(size);
   if(user.empty()||!GetTokenInformation(token,TokenUser,user.data(),size,&size))return E_ACCESSDENIED;
   LPWSTR sid=nullptr;if(!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid,&sid))return E_ACCESSDENIED;
-  const bool same=UserSid()==sid;LocalFree(sid);return same?S_OK:E_ACCESSDENIED;
+  const bool same=UserSid()==sid;LocalFree(sid);
+  ULONG connected_pid=0;
+  return same&&GetNamedPipeServerProcessId(pipe,&connected_pid)&&connected_pid==pid&&
+      WaitForSingleObject(process,0)==WAIT_TIMEOUT?S_OK:E_ACCESSDENIED;
 }
 inline HRESULT RequestSettingsFromBroker(bool& unavailable){
   unavailable=false;HANDLE pipe=INVALID_HANDLE_VALUE;
@@ -83,7 +94,7 @@ inline HRESULT RequestSettingsFromBroker(bool& unavailable){
   struct PipeGuard{HANDLE value;~PipeGuard(){CloseHandle(value);}} guard{pipe};
   // Verify THIS connected handle before writing. Never verify one pipe and
   // reconnect to another process; an untrusted endpoint cannot trigger fallback.
-  HRESULT hr=VerifySettingsPipeServer(pipe);if(FAILED(hr))return hr;
+  HRESULT hr=VerifyBrokerPipeServer(pipe,true);if(FAILED(hr))return hr;
   DWORD mode=PIPE_READMODE_MESSAGE;if(!SetNamedPipeHandleState(pipe,&mode,nullptr,nullptr))return HRESULT_FROM_WIN32(GetLastError());
   Request request;request.op=Op::OpenSettings;Response response;
   if(!Transfer(pipe,&request,sizeof(request),true)||!Transfer(pipe,&response,sizeof(response),false))return HRESULT_FROM_WIN32(ERROR_TIMEOUT);

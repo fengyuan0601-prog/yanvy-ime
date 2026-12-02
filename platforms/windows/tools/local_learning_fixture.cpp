@@ -51,7 +51,7 @@ int wmain(int argc,wchar_t** argv){
     Check(data.Suggest(1,"ceshi")[0].count==16,"concurrent writers keep every selection");
     Check(data.Remove(data.Suggest(1,"ceshi")[0])&&data.Suggest(1,"ceshi").empty(),"remove one phrase without removing others");
     for(auto scope:{IS_PASSWORD,IS_PRIVATE,IS_NUMERIC_PIN,IS_NUMERIC_PASSWORD,IS_LOGINNAME,IS_EMAIL_SMTPEMAILADDRESS,IS_TELEPHONE_FULLTELEPHONENUMBER})Check(!yanvy::LearnableScope(scope),"sensitive input scope excluded");
-    Check(yanvy::LearnableScope(IS_TEXT)&&yanvy::LearnableScope(IS_DEFAULT),"ordinary prose scopes allowed");
+    Check(yanvy::LearnableScope(IS_TEXT)&&!yanvy::LearnableScope(IS_DEFAULT),"explicit prose only, default scope excluded");
     {
       ime::Engine rime(shared.u8string(),profile.u8string());yanvy::PersonalizedEngine engine(rime,root);
       uint16_t receipt=0;

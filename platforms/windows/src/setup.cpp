@@ -303,6 +303,20 @@ int wmain(int argc, wchar_t** argv) {
     hr=library&&GetProcAddress(library,"rime_get_api")?S_OK:E_FAIL;
     if(library)FreeLibrary(library);
   }
+  else if (option == L"--verify-user-configuration") {
+    // The persisted profile can be queried without enumerating desktop languages.
+    ComPtr<ITfInputProcessorProfiles> profiles;
+    BOOL enabled=FALSE;
+    hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles));
+    if(SUCCEEDED(hr))hr=profiles->IsEnabledLanguageProfile(yanvy::kService,yanvy::kLanguage,yanvy::kProfile,&enabled);
+    wchar_t startup[32768]{};DWORD bytes=sizeof(startup);
+    const auto expected=L"\""+(yanvy::ModuleDir()/L"YANVY-Server.exe").wstring()+L"\" --serve";
+    const bool correct_startup=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",L"YANVY-dev",
+        RRF_RT_REG_SZ,nullptr,startup,&bytes)==ERROR_SUCCESS&&expected==startup;
+    std::cout<<"profile_enabled="<<(enabled?"true":"false")<<'\n'
+             <<"startup_matches_install="<<(correct_startup?"true":"false")<<'\n';
+    if(SUCCEEDED(hr)&&(!enabled||!correct_startup))hr=E_FAIL;
+  }
   else if (option == L"--status") {
     ComPtr<ITfInputProcessorProfiles> profiles;
     hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles));

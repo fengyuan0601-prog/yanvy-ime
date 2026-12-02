@@ -39,6 +39,12 @@ int Serve(const std::filesystem::path& root,const std::wstring& suffix,bool dela
     CloseHandle(overlapped.hEvent);
     if(connected){yanvy::Request request;yanvy::Response response;
       if(yanvy::Transfer(pipe,&request,sizeof(request),false)){
+        if(_wcsicmp(yanvy::ModuleDir().filename().c_str(),L"0.1.4-fixture")==0){
+          wchar_t image[32768]{};
+          GetModuleFileNameW(nullptr,image,DWORD(std::size(image)));
+          if(std::filesystem::path(image).filename()==L"Other-Server.exe")
+            std::ofstream(root/L"unexpected-pipe-request.txt")<<"fixture received an input request";
+        }
         if(request.magic==yanvy::kMagic&&request.version==yanvy::kProtocol&&request.op==yanvy::Op::OpenSettings)response=yanvy::SettingsLaunchResponse(request,yanvy::ModuleDir());
         if(delay)Sleep(800);
         if(yanvy::Transfer(pipe,&response,sizeof(response),true)){BYTE ack=0;yanvy::Transfer(pipe,&ack,sizeof(ack),false);}}
@@ -112,6 +118,10 @@ int wmain(int argc,wchar_t** argv){
     const auto spoof_suffix=suffix+L"-spoof";Context(root,spoof_suffix);Child spoof;spoof.stop_name=StopName(spoof_suffix);
     Check(spoof.Start(root/L"Other-Server.exe",L"--server \""+root.wstring()+L"\" "+spoof_suffix)&&Ready(),"isolated wrong-image endpoint ready");
     Check(yanvy::OpenSettings(root)==E_ACCESSDENIED&&Launches(root)==3,"same-user wrong-image pipe rejected without fallback");
+    request={};request.op=yanvy::Op::Input;request.key='a';
+    response={};
+    Check(!yanvy::Call(request,response)&&!std::filesystem::exists(root/L"unexpected-pipe-request.txt"),
+          "unverified server never receives synthetic input");
     const auto delay_suffix=suffix+L"-delayed";Context(root,delay_suffix);Child delayed;delayed.stop_name=StopName(delay_suffix);
     Check(delayed.Start(root/L"YANVY-Server.exe",L"--delay-server \""+root.wstring()+L"\" "+delay_suffix)&&Ready(),"isolated delayed-reply endpoint ready");
     Check(yanvy::OpenSettings(root)==HRESULT_FROM_WIN32(ERROR_TIMEOUT)&&WaitLaunches(root,4),"sent request timeout never directly opens a second settings process");

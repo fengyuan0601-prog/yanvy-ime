@@ -133,7 +133,9 @@ struct View {
     if(result==ERROR_CANCELLED)return uninstall?L"已取消管理员授权，未执行卸载。":L"已取消管理员授权。词库准备内容将安全回退。";
     if(result==10)return L"目录已有文件，或不是有效的本地词库位置。";
     if(result==11)return L"已有安装未通过同包完整性确认，原文件已保留。请查看诊断。";
-    if(result==kPackageMismatch)return L"已有文件不属于同一完整安装包，已保留。可更换词库目录；系统组件异常请查看诊断。";
+    if(result==kPackageMismatch)return diagnostic_phase==InstallerPhase::machine_install
+        ? L"系统组件目录仍有文件。若刚卸载，请重启后再试。" : L"词库目录已有其他文件，请选择空文件夹。";
+    if(result==kSetupTempUnavailable)return L"无法写入用户临时目录。请检查目录权限和可用空间。";
     if(result==20||result==21)return L"文件处理失败，请检查所选目录的磁盘空间和权限。";
     if(result==23)return L"组件或系统依赖无法加载，请查看诊断。";
     if(result==24||result==25||result==26||result==29||result==32)return L"词库检查未通过，请查看诊断中的完整错误类别。";

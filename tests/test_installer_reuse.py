@@ -4,6 +4,7 @@
 import argparse
 import ctypes
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import uuid
@@ -23,9 +24,15 @@ def main():
     assert base.is_relative_to(args.temp_dir.resolve()) and not base.exists()
     base.mkdir(parents=True)
     target = base / '中文 词库'
+    scratch = base / '用户临时目录'
+    scratch.mkdir()
+    environment = {**os.environ, 'TEMP': str(scratch), 'TMP': str(scratch)}
 
     def prepare(path):
-        return subprocess.run([str(args.binary.resolve()), '--worker-prepare-data', str(path)], timeout=60).returncode
+        result = subprocess.run([str(args.binary.resolve()), '--worker-prepare-data', str(path)],
+                                env=environment, timeout=60).returncode
+        assert not list(scratch.iterdir()), 'worker must remove its extracted temporary payload'
+        return result
 
     result = prepare(target)
     if ctypes.windll.shell32.IsUserAnAdmin():

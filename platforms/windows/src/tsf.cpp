@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include <unordered_map>
 #ifdef YANVY_TSF_HOST_FIXTURE
 #include "text_host_fixture.hpp"
 #endif
@@ -101,7 +102,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE Deactivate() override {
-    shortcut_held_ = false;
+    ReleaseShortcut();
     DetachLanguageBar();
     if (!manager_) return S_OK;
 #ifdef YANVY_TSF_HOST_FIXTURE
@@ -137,7 +138,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
 #ifdef YANVY_TSF_HOST_FIXTURE
     InterlockedIncrement(&host_diagnostics.thread_blur);
 #endif
-    shortcut_held_ = false; Cancel(); return S_OK;
+    ReleaseShortcut(); Cancel(); return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
@@ -196,7 +197,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
     if (!eaten) return E_POINTER;
     *eaten = key == VK_SPACE && shortcut_held_;
-    if (key == VK_SPACE) shortcut_held_ = false;
+    if (key == VK_SPACE) ReleaseShortcut();
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* context, REFGUID key, BOOL* eaten) override {
@@ -207,7 +208,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     *eaten = FALSE;
     if (key == yanvy::kToggleEnglishRelease) {
       *eaten = shortcut_held_;
-      shortcut_held_ = false;
+      ReleaseShortcut();
       return S_OK;
     }
     if (key == yanvy::kToggleEnglish && manager_ && !Disabled(context) &&
@@ -257,6 +258,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     return S_OK;
   }
 #ifdef YANVY_MODE_FIXTURE
+  void ObserveSpaceReleaseFixture(bool down) { ObserveSpaceRelease(down); }
   void BeginModeFixture(ITfThreadMgr* manager, TfClientId client) {
     manager_ = manager; client_ = client; preserved_release_=true; AttachInputMode();AttachLanguageBar();
   }
@@ -311,12 +313,34 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if (mode_) mode_->SetOpen(!next_ascii);
     Show(true);
   }
+  void ReleaseShortcut() {
+    shortcut_held_=false;
+    if(!shortcut_timer_)return;
+    const auto id=shortcut_timer_;
+    shortcut_timer_=0;
+    KillTimer(nullptr,id);
+    shortcut_timers_.erase(id);
+  }
+  void ObserveSpaceRelease(bool down) {
+    if(!down)ReleaseShortcut();
+  }
+  static void CALLBACK PollSpaceRelease(HWND,UINT,UINT_PTR id,DWORD) {
+    const auto found=shortcut_timers_.find(id);
+    if(found!=shortcut_timers_.end())
+      found->second->ObserveSpaceRelease((GetAsyncKeyState(VK_SPACE)&0x8000)!=0);
+  }
   void ToggleShortcut(bool physical) {
-    // If the host rejects release preservation, do not leave a latch that
-    // may never receive its release. The raw path still rejects autorepeats.
-    physical = physical && preserved_release_;
-    if (physical && shortcut_held_) return;
-    shortcut_held_ = physical;
+    if(physical&&shortcut_held_)return;
+    if(physical){
+      // Some hosts drop both release callbacks after closing their IME.
+      const auto id=SetTimer(nullptr,0,15,PollSpaceRelease);
+      if(id){
+        try{shortcut_timers_.emplace(id,this);}
+        catch(...){KillTimer(nullptr,id);throw;}
+        shortcut_timer_=id;
+      }
+      shortcut_held_=shortcut_timer_!=0;
+    }else ReleaseShortcut();
     ToggleInputMode();
   }
   void SwitchScheme() {
@@ -674,6 +698,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   bool ascii_=false,active_=false,applying_=false,preserved_=false,preserved_release_=false,shortcut_held_=false;
   RECT caret_{};
   yanvy::Response last_{};
+  UINT_PTR shortcut_timer_=0;
+  inline static thread_local std::unordered_map<UINT_PTR,Service*> shortcut_timers_;
   yanvy::CandidateWindow candidates_;
 };
 

@@ -163,6 +163,14 @@ int wmain() {
           ok = eaten && open_is(true) && ok;
           service->OnPreservedKey(nullptr,yanvy::kToggleEnglishRelease,&eaten);
           ok = !eaten && open_is(true) && ok; // ordinary Space release passes on
+          // The fallback observes a physical release even when the host
+          // omitted both TSF release callbacks.
+          ok = toggle() && open_is(false) && ok;
+          service->ObserveSpaceReleaseFixture(true);
+          ok = toggle() && open_is(false) && ok;
+          service->ObserveSpaceReleaseFixture(false);
+          ok = toggle() && open_is(true) && ok;
+          service->ObserveSpaceReleaseFixture(false);
           ComPtr<Document> document;document.Attach(new Document(context.Get()));
           service->SeedPendingFocusFixture(context.Get());
           service->OnSetFocus(document.Get(),document.Get());

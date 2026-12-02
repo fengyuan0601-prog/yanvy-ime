@@ -150,6 +150,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/test_legacy_bridge_conflict.py --root build/windows/Release --temp-dir build/windows --client-x86 build/windows-x86/Release/YANVY-Broker-Architecture-Fixture.exe
           exit $LASTEXITCODE
+      - name: Installer transactions and dictionary payload
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = (Resolve-Path build/windows).Path
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          cmake --build build/windows --config Release --target YANVY-Setup-Fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = Join-Path $work 'release-stage'
+          python scripts/package_windows.py --build build/windows/Release --build-x86 build/windows-x86/Release --rime-sdk .deps/rime --stage $stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_installer_transaction.py --fixture-binary build/windows/Release/YANVY-Setup-Fixture.exe --makensis $nsis --temp-dir $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_installer_real_check.py --stage $stage --server-binary build/windows/Release/YANVY-Server.exe --fixture-binary build/windows/Release/YANVY-Setup-Fixture.exe --probe-binary build/windows/Release/YANVY-Setup.exe --makensis $nsis --temp-dir $work
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_user_data_installer.py --makensis $nsis --temp-dir $work
+          exit $LASTEXITCODE
       - name: Package the release installer
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         shell: pwsh
@@ -159,8 +178,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dist = New-Item -ItemType Directory -Path build/windows/release-delivery
           $stage = Join-Path $dist.Parent.FullName 'release-stage'
-          python scripts/package_windows.py --build build/windows/Release --build-x86 build/windows-x86/Release --rime-sdk .deps/rime --stage $stage
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
           $machine = Join-Path $dist.Parent.FullName 'release-machine.exe'
           $data = Join-Path $dist.Parent.FullName 'release-data.exe'
@@ -171,6 +188,8 @@ jobs:
           cmake -S platforms/windows -B build/windows "-DNSIS_PAYLOAD=$($machine.Replace('\','/'))" "-DNSIS_DATA_PAYLOAD=$($data.Replace('\','/'))" "-DYANVY_PACKAGE_MANIFEST=$($stage.Replace('\','/'))-package-manifest.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/windows --config Release --target YANVY-Installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_installer_reuse.py --binary build/windows/Release/YANVY-Installer.exe --temp-dir $dist.Parent.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
           Copy-Item -LiteralPath build/windows/Release/YANVY-Installer.exe -Destination (Join-Path $dist.FullName "YANVY-$version-windows-x64-setup.exe")

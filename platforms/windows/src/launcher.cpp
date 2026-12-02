@@ -44,14 +44,29 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   if(FAILED(CoCreateGuid(&unique))||!StringFromGUID2(unique,name,40))return 40;
   auto temporary=yanvy::MachineRuntimeRoot(L"txn-"+std::wstring(name+1,36));
   if(FAILED(yanvy::PrepareMachineRuntime(temporary)))return 41;
-  struct RemoveTemp{std::filesystem::path path;~RemoveTemp(){RemoveDirectoryW(path.c_str());}} remove_temp{temporary};
+  struct RemoveTemp{
+    std::filesystem::path path;
+    bool prune_root=false,after_restart=false;
+    ~RemoveTemp(){
+      RemoveDirectoryW(path.c_str());
+      if(prune_root){
+        const auto root=path.parent_path();
+        if(!RemoveDirectoryW(root.c_str())&&after_restart)
+          MoveFileExW(root.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+      }
+    }
+  } remove_temp{temporary};
   std::error_code error;
   if(!SetEnvironmentVariableW(L"TEMP",temporary.c_str())||!SetEnvironmentVariableW(L"TMP",temporary.c_str())||
       !SetEnvironmentVariableW(L"YANVY_SETUP_TEMP_READY",L"1"))return 40;
   auto schema_text=std::to_wstring(schema);if(!SetEnvironmentVariableW(L"YANVY_SETUP_SCHEMA",schema_text.c_str()))return 40;
   if(!uninstall&&!SetEnvironmentVariableW(L"YANVY_DATA_LOCATION",target.c_str()))return 40;
   std::filesystem::path payload;
-  if(uninstall){payload=target/L"Uninstall-core.exe";if(!std::filesystem::is_regular_file(payload,error))return 40;}
+  if(uninstall){
+    const auto core=target/L"Uninstall-core.exe";
+    payload=temporary/L"Uninstall-core.exe";
+    if(!std::filesystem::is_regular_file(core,error)||!CopyFileW(core.c_str(),payload.c_str(),TRUE))return 40;
+  }
   else{
     auto resource=FindResourceW(instance,MAKEINTRESOURCEW(101),RT_RCDATA);
     if(!resource)return 40;
@@ -65,12 +80,14 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   // NSIS /D must be last and unquoted, even when the path contains spaces.
   std::wstring command=L"\""+payload.wstring()+L"\" /S";
   if(!uninstall)command+=L" /D="+machine.wstring();
-  else command+=L" _?="+target.wstring(); // Wait for actual cleanup, not the relocating stub.
+  else command+=L" _?="+target.wstring(); // The protected copy runs with the original installation directory.
   STARTUPINFOW start{sizeof(start)};PROCESS_INFORMATION process{};DWORD code=40;
   if(CreateProcessW(payload.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,temporary.c_str(),&start,&process)){
     CloseHandle(process.hThread);WaitForSingleObject(process.hProcess,INFINITE);GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);
   }
-  if(!uninstall)DeleteFileW(payload.c_str());
+  DeleteFileW(payload.c_str());
+  remove_temp.prune_root=uninstall&&(code==0||code==3010);
+  remove_temp.after_restart=code==3010;
   return int(code);
 }
 
@@ -109,17 +126,45 @@ int DataWorker(HINSTANCE instance,const std::filesystem::path& target,bool clean
   auto bytes=LockResource(LoadResource(instance,resource));DWORD size=SizeofResource(instance,resource);
   if(!bytes||!size)return 40;
   wchar_t temp[32768]{};DWORD n=GetTempPathW(DWORD(std::size(temp)),temp);
-  if(!n||n>=std::size(temp))return 40;
-  auto parent=yanvy::SelectSetupTemp(GetDriveTypeW(L"E:\\")==DRIVE_FIXED,std::filesystem::path(temp));
-  std::error_code error;std::filesystem::create_directories(parent,error);
-  if(error||!yanvy::ValidInstallPath(parent/L"guard"))return 40;
+  if(!n||n>=std::size(temp))temp[0]=0;
   GUID id{};wchar_t name[40]{};
   if(FAILED(CoCreateGuid(&id))||!StringFromGUID2(id,name,40))return 40;
-  auto transaction=parent/(std::wstring(L"YANVY-Data-")+name);
-  if(!CreateDirectoryW(transaction.c_str(),nullptr))return 40;
+  const auto leaf=std::wstring(L"YANVY-Data-")+name;
+  const auto sid=yanvy::UserSid();
+  PSECURITY_DESCRIPTOR descriptor=nullptr;
+  if(sid.empty()||!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      (L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;"+sid+L")").c_str(),SDDL_REVISION_1,&descriptor,nullptr))
+    return yanvy::kSetupTempUnavailable;
+  struct FreeDescriptor{HLOCAL value;~FreeDescriptor(){LocalFree(value);}} free_descriptor{descriptor};
+  SECURITY_ATTRIBUTES security{sizeof(security),descriptor,FALSE};
+  const auto make_transaction=[&](const std::filesystem::path& parent) {
+    const auto path=parent/leaf;
+    return !parent.empty()&&yanvy::ValidInstallPath(path)&&CreateDirectoryW(path.c_str(),&security)
+        ? path : std::filesystem::path{};
+  };
+  auto transaction=make_transaction(std::filesystem::path(temp).lexically_normal());
+  if(transaction.empty()){
+    PWSTR local=nullptr;
+    if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))){
+      const auto fallback=std::filesystem::path(local)/L"Temp";
+      CoTaskMemFree(local);
+      if(yanvy::ValidInstallPath(fallback/leaf)&&
+          (CreateDirectoryW(fallback.c_str(),nullptr)||GetLastError()==ERROR_ALREADY_EXISTS))
+        transaction=make_transaction(fallback);
+    }
+  }
+  if(transaction.empty())return yanvy::kSetupTempUnavailable;
+  struct ScratchDirectory{
+    std::filesystem::path path;
+    HANDLE handle;
+    ~ScratchDirectory(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);RemoveDirectoryW(path.c_str());}
+  } scratch{transaction,CreateFileW(transaction.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+      nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
+  if(scratch.handle==INVALID_HANDLE_VALUE||!SetEnvironmentVariableW(L"TEMP",transaction.c_str())||
+      !SetEnvironmentVariableW(L"TMP",transaction.c_str()))return yanvy::kSetupTempUnavailable;
   auto payload=transaction/L"data.exe";
   HANDLE output=CreateFileW(payload.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);
-  if(output==INVALID_HANDLE_VALUE){RemoveDirectoryW(transaction.c_str());return 40;}
+  if(output==INVALID_HANDLE_VALUE)return 40;
   DWORD written=0;bool ok=WriteFile(output,bytes,size,&written,nullptr)&&written==size;CloseHandle(output);
   DWORD code=40;
   if(ok){
@@ -129,7 +174,7 @@ int DataWorker(HINSTANCE instance,const std::filesystem::path& target,bool clean
       CloseHandle(process.hThread);WaitForSingleObject(process.hProcess,INFINITE);GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);
     }
   }
-  DeleteFileW(payload.c_str());RemoveDirectoryW(transaction.c_str());return int(code);
+  DeleteFileW(payload.c_str());return int(code);
 }
 #endif
 }
@@ -142,9 +187,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
     else if(option==L"--check-path"&&count==3)result=yanvy::ValidInstallPath(args[2])?0:10;
     else if(option==L"--check-fallback"&&count==2){
       auto home=std::filesystem::path(L"C:\\Users\\Example\\AppData\\Local");
-      auto temp=home/L"Temp";
       result=(yanvy::SelectDefaultInstall(false,home)==home/L"Programs"/L"YANVY"/yanvy::kVersion&&
-          yanvy::SelectSetupTemp(false,temp)==temp&&yanvy::SelectSetupTemp(true,temp)==std::filesystem::path(L"E:\\Codex\\Temp")&&
           yanvy::ResolveInstallPath(std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion)==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
           yanvy::ResolveInstallPath(L"D:\\YANVY\\0.1.0-rc.4")==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
           yanvy::ResolveInstallPath(L"D:\\YANVY\\0.1.0")==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&

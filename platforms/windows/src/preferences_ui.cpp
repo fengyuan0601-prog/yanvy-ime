@@ -17,22 +17,29 @@ struct Preferences {
   bool learning=false;
   bool Equals(const Preferences& other)const{return display.font_size==other.display.font_size&&display.theme==other.display.theme&&schema==other.schema&&pinyin==other.pinyin&&double_schema==other.double_schema&&learning==other.learning;}
 };
-bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,bool apply_input=false,bool invalidate_learning=false){
+enum class LearningWrite { preserve, change, only, reset, invalidate };
+bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,bool apply_input=false,
+    LearningWrite learning=LearningWrite::change){
+  const bool write_learning=learning!=LearningWrite::preserve&&learning!=LearningWrite::invalidate;
+  const bool learning_only=learning==LearningWrite::only||learning==LearningWrite::reset||learning==LearningWrite::invalidate;
+  return LocalLearning::UpdateSettings(ini.parent_path(),[&]{
   GUID guid{};wchar_t name[64]{};if(FAILED(CoCreateGuid(&guid)))return false;StringFromGUID2(guid,name,64);
   auto temporary=ini.parent_path()/(std::wstring(L"settings-pending-")+name+L".ini");
   if(!CopyFileW(ini.c_str(),temporary.c_str(),TRUE)&&GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
   auto size=std::to_wstring(value.display.font_size),theme=std::to_wstring(value.display.theme),schema=std::to_wstring(value.schema),pinyin=std::to_wstring(value.pinyin),double_schema=std::to_wstring(value.double_schema);
-  bool ok=WritePrivateProfileStringW(L"display",L"font_size",size.c_str(),temporary.c_str())&&
+  bool ok=learning_only||(WritePrivateProfileStringW(L"display",L"font_size",size.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"display",L"theme",theme.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"input",L"schema",schema.c_str(),temporary.c_str())&&
-      WritePrivateProfileStringW(L"input",L"pinyin_schema",pinyin.c_str(),temporary.c_str())&&WritePrivateProfileStringW(L"input",L"double_schema",double_schema.c_str(),temporary.c_str())&&
-      WritePrivateProfileStringW(L"learning",L"enabled",value.learning?L"1":L"0",temporary.c_str());
-  const bool learning_changed=invalidate_learning||LearningEnabled(ini.parent_path())!=value.learning;
+      WritePrivateProfileStringW(L"input",L"pinyin_schema",pinyin.c_str(),temporary.c_str())&&WritePrivateProfileStringW(L"input",L"double_schema",double_schema.c_str(),temporary.c_str()));
+  if(ok&&write_learning)ok=WritePrivateProfileStringW(L"learning",L"enabled",value.learning?L"1":L"0",temporary.c_str())!=FALSE;
+  const bool learning_changed=learning==LearningWrite::invalidate||learning==LearningWrite::reset||
+      (write_learning&&LearningEnabled(ini.parent_path())!=value.learning);
   if(ok&&learning_changed)ok=WritePrivateProfileStringW(L"learning",L"change_id",name,temporary.c_str())!=FALSE;
   if(ok&&apply_input)ok=WritePrivateProfileStringW(L"input",L"change_id",name,temporary.c_str())!=FALSE;
   if(ok)ok=MoveFileExW(temporary.c_str(),ini.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
   if(!ok)DeleteFileW(temporary.c_str());
   WritePrivateProfileStringW(nullptr,nullptr,nullptr,ini.c_str());return ok;
+  });
 }
 bool EnsureUserSettings(const std::filesystem::path& install,const std::filesystem::path& user){
   if(user.empty())return false;
@@ -53,7 +60,7 @@ int ApplyInputScheme(const std::filesystem::path& install,const std::filesystem:
   value.pinyin=ReadPinyinSchemaPreference(user);value.double_schema=ReadDoubleSchemaPreference(user);
   value.learning=LearningEnabled(user);
   if(schema){value.pinyin=schema;if(schema>=2)value.double_schema=schema;}
-  return SavePreferences(user/L"settings.ini",value,true)?0:1;
+  return SavePreferences(user/L"settings.ini",value,true,LearningWrite::preserve)?0:1;
 }
 #ifdef YANVY_PHRASE_PREVIEW
 int PhrasePreview(HINSTANCE instance){
@@ -97,7 +104,9 @@ int PreferencesFixture(const std::filesystem::path& directory){
   value.learning=true;if(!SavePreferences(ini,value)||!LearningEnabled(directory))return 16;
   auto learning_revision=LearningRevision(directory);if(learning_revision.empty())return 17;
   if(ApplyInputScheme(directory,directory,2)!=0||!LearningEnabled(directory))return 18;
-  value.learning=false;if(!SavePreferences(ini,value)||LearningEnabled(directory)||LearningRevision(directory)==learning_revision)return 19;
+  value.learning=false;if(!SavePreferences(ini,value,false,LearningWrite::only)||LearningEnabled(directory)||
+      LearningRevision(directory)==learning_revision||ReadSchemaPreference(directory)!=2)return 19;
+  value.learning=true;if(!SavePreferences(ini,value,true,LearningWrite::preserve)||LearningEnabled(directory))return 20;
   return 0;
 }
 #endif

@@ -170,24 +170,32 @@ inline bool Transfer(HANDLE pipe, void* buffer, DWORD size, bool write, DWORD ti
   CloseHandle(ov.hEvent);
   return ok && done == size;
 }
+inline HRESULT VerifyBrokerPipeServer(HANDLE pipe, bool for_settings=false);
 inline bool Call(const Request& request, Response& response, int attempts=20, DWORD timeout=500) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
   const auto pipe_name = PipeName();
   for (int attempt=0; attempt<attempts; ++attempt) {
     pipe = CreateFileW(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                      OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+                      OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (pipe != INVALID_HANDLE_VALUE) break;
     if (GetLastError() != ERROR_PIPE_BUSY && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
     if (attempt+1 < attempts) Sleep(5);
   }
   if (pipe == INVALID_HANDLE_VALUE) return false;
+  struct PipeGuard { HANDLE handle; ~PipeGuard() { CloseHandle(handle); } } guard{pipe};
+  // Authenticate the connected handle before writing any input or accepting text.
+#if (defined(YANVY_BROKER_FIXTURE) || defined(YANVY_TSF_HOST_FIXTURE)) && !defined(YANVY_SETTINGS_LAUNCH_FIXTURE)
+  const bool isolated_fixture = !test_object_suffix.empty();
+#else
+  constexpr bool isolated_fixture = false;
+#endif
+  if (!isolated_fixture && FAILED(VerifyBrokerPipeServer(pipe))) return false;
   DWORD mode = PIPE_READMODE_MESSAGE;
   bool ok = SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
       Transfer(pipe, const_cast<Request*>(&request), sizeof(request), true, timeout) &&
       Transfer(pipe, &response, sizeof(response), false, timeout);
   BYTE ack = 1;
   if (ok) Transfer(pipe, &ack, sizeof(ack), true, timeout);
-  CloseHandle(pipe);
   return ok && response.magic == kMagic && response.version == kProtocol && response.ok;
 }
 inline bool StartUserProcess(const std::filesystem::path& exe,std::wstring command,const std::filesystem::path& root,DWORD* launch_error=nullptr) {

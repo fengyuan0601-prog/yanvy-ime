@@ -12,6 +12,7 @@
 namespace yanvy {
 inline constexpr DWORD kDataReused = 12;
 inline constexpr DWORD kPackageMismatch = 42;
+inline constexpr DWORD kSetupTempUnavailable = 43;
 enum class PackageDestination { empty, reusable, rejected };
 struct PackageFile { bool data;std::filesystem::path relative;std::array<unsigned char,32> digest; };
 using PackageManifest = std::vector<PackageFile>;

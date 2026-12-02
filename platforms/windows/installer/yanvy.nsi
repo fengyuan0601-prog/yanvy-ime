@@ -48,6 +48,7 @@ Var RepairBackupReady
 Var RepairHadInstallation
 Var RepairHadSettings
 Var RepairHadUninstaller
+Var UninstallScratch
 
 Function .onInit
   ReadEnvStr $0 "YANVY_SETUP_TEMP_READY"
@@ -526,6 +527,15 @@ Section "Uninstall"
   ${EndIf}
   ExecWait '"$INSTDIR\YANVY-Server.exe" --stop' $0
   Sleep 600
+  ; Move the open launcher into the protected worker scratch directory
+  ; before queuing deletion, so the version path can be reused.
+  ReadEnvStr $UninstallScratch "TEMP"
+  ClearErrors
+  Rename "$INSTDIR\Uninstall.exe" "$UninstallScratch\retired-launcher.exe"
+  IfErrors launcher_retained
+    Delete /REBOOTOK "$UninstallScratch\retired-launcher.exe"
+    RMDir /REBOOTOK "$UninstallScratch"
+  launcher_retained:
   !include "${STAGE}-uninstall.nsh"
   Delete "$INSTDIR\installation.ini"
   ; Remove only engine-generated fixed cache names; preserve unknown files
@@ -562,6 +572,9 @@ Section "Uninstall"
   Delete /REBOOTOK "$INSTDIR\Uninstall.exe"
   Delete /REBOOTOK "$INSTDIR\Uninstall-core.exe"
   RMDir "$INSTDIR"
+  IfFileExists "$INSTDIR\*.*" 0 +3
+    IfRebootFlag 0 +2
+      RMDir /REBOOTOK "$INSTDIR"
   IfRebootFlag 0 +3
     SetErrorLevel 3010
     Goto uninstall_done

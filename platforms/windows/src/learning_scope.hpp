@@ -9,7 +9,7 @@ inline constexpr GUID kInputScopeProperty{0x1713dd5a,0x68e7,0x4a5b,{0x9a,0xf6,0x
 enum class LearningScope { Unavailable, Ordinary, Restricted };
 
 inline bool LearnableScope(InputScope scope) {
-  return scope == IS_DEFAULT || scope == IS_TEXT || scope == IS_CHAT ||
+  return scope == IS_TEXT || scope == IS_CHAT ||
          scope == IS_CHAT_WITHOUT_EMOJI || scope == IS_CHINESE_HALFWIDTH ||
          scope == IS_CHINESE_FULLWIDTH || scope == IS_NATIVE_SCRIPT;
 }
@@ -41,13 +41,8 @@ inline LearningScope ReadLearningScope(ITfContext* context, TfEditCookie cookie)
   struct ClearValue { VARIANT& value; ~ClearValue() { VariantClear(&value); } } cleanup{value};
   const HRESULT value_result = property->GetValue(cookie, range.Get(), &value);
   if (FAILED(value_result)) return LearningScope::Unavailable;
-  if (value.vt == VT_EMPTY) {
-    // S_FALSE can also describe a range crossing different field scopes.
-    BOOL empty = FALSE;
-    return value_result == S_OK || (SUCCEEDED(range->IsEmpty(cookie, &empty)) && empty)
-        ? LearningScope::Ordinary : LearningScope::Unavailable;
-  }
-  if (value.vt != VT_UNKNOWN || !value.punkVal) return LearningScope::Unavailable;
+  if (value_result != S_OK || value.vt != VT_UNKNOWN || !value.punkVal)
+    return LearningScope::Unavailable;
   Microsoft::WRL::ComPtr<ITfInputScope> input;
   if (FAILED(value.punkVal->QueryInterface(IID_PPV_ARGS(&input)))) return LearningScope::Unavailable;
 

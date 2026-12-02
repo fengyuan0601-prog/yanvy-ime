@@ -35,6 +35,9 @@ struct View {
   }
   void UpdatePreview(){Response sample;sample.count=1;sample.last_page=1;wcscpy_s(sample.input,ime::kSchemaExamples[current.schema]);wcscpy_s(sample.preedit,ime::kSchemaExamples[current.schema]);wcscpy_s(sample.candidates[0],L"你好");preview.Set(sample,current.schema,false,current.display,dpi,icon);}
   void Sync(){
+    const bool pending_learning=current.learning!=saved.learning;
+    saved.learning=LearningEnabled(UserRoot());
+    if(!pending_learning)current.learning=saved.learning;
     BOOL dark=Dark();DwmSetWindowAttribute(window,20,&dark,sizeof(dark));
     StyleCombo(font_box,dark,dpi);StyleCombo(theme_box,dark,dpi);
     const auto p=Palette::Get(Dark());if(background)DeleteObject(background);if(card)DeleteObject(card);background=CreateSolidBrush(Canvas(Dark()));card=CreateSolidBrush(p.background);
@@ -42,7 +45,7 @@ struct View {
     for(auto control:appearance_controls)ShowWindow(control,page==1?SW_SHOW:SW_HIDE);
     for(auto control:learning_controls)ShowWindow(control,page==2?SW_SHOW:SW_HIDE);
     ShowWindow(phrase_list,page==2&&!phrases.empty()?SW_SHOW:SW_HIDE);
-    SetWindowTextW(GetDlgItem(window,LearningToggle),current.learning?L"已开启 · 点击暂停":L"已关闭 · 点击开启");
+    SetWindowTextW(GetDlgItem(window,LearningToggle),saved.learning?L"暂停学习":current.learning?L"待保存 · 点击取消":L"开启学习");
     SetWindowTheme(phrase_list,Dark()?L"DarkMode_Explorer":L"Explorer",nullptr);ListView_SetBkColor(phrase_list,p.background);ListView_SetTextBkColor(phrase_list,p.background);ListView_SetTextColor(phrase_list,p.text);
     EnableWindow(GetDlgItem(window,DeletePhrase),ListView_GetNextItem(phrase_list,-1,LVNI_SELECTED)>=0);EnableWindow(GetDlgItem(window,ClearPhrases),!phrases.empty()||learning_error);
     SendMessageW(font_box,CB_SETCURSEL,current.display.font_size-12,0);SendMessageW(theme_box,CB_SETCURSEL,current.display.theme,0);
@@ -71,7 +74,7 @@ struct View {
     Fill(buffer,bounds,Canvas(Dark()));Fill(buffer,R(0,0,176,620),p.background);Fill(buffer,R(175,0,176,620),p.line);
     if(icon)DrawIconEx(buffer,D(22),D(29),icon,D(36),D(36),0,nullptr,DI_NORMAL);
     Text(buffer,L"言舟",R(68,25,156,55),brand,p.text);Text(buffer,L"YANVY",R(69,56,156,77),caption,p.muted);
-    Rounded(buffer,R(20,480,156,551),D(10),p.chip,p.chip);Text(buffer,L"离线 · 本机转换",R(32,491,150,516),caption,p.text);Text(buffer,current.learning?L"本地学习已开启":L"本地学习已关闭",R(32,518,154,541),caption,p.muted);
+    Rounded(buffer,R(20,480,156,551),D(10),p.chip,p.chip);Text(buffer,L"离线 · 本机转换",R(32,491,150,516),caption,p.text);Text(buffer,saved.learning?L"本地学习已开启":L"本地学习已关闭",R(32,518,154,541),caption,p.muted);
     Text(buffer,L"一念开物 · IDEORIN",R(22,579,167,606),caption,p.muted);
     const wchar_t* heading=page==0?L"找到顺手的输入方式":page==1?L"看得清楚，用得舒服":page==2?L"越用越顺手，记忆留在本机":L"让表达，有自己的空间。";
     Text(buffer,heading,R(212,26,704,66),title,p.text);Label(buffer,kVersion,R(704,30,832,58),caption,p.muted,DT_RIGHT);
@@ -95,7 +98,7 @@ struct View {
       if(phrases.empty()){
         Rounded(buffer,R(212,248,832,412),D(10),p.background,p.border);
         Label(buffer,learning_error?L"暂时无法读取本地词句":L"从你确认的第一个词开始",R(236,280,808,316),strong,p.text,DT_CENTER);
-        Label(buffer,learning_error?L"原有文件仍保留，可清除后重新开始":L"开启并保存后开始学习，也可以先添加常用句",R(236,328,808,360),caption,p.muted,DT_CENTER);
+        Label(buffer,learning_error?L"原有文件仍保留，可清除后重新开始":(saved.learning?L"确认上屏的词句会在这里显示，也可先添加常用句":L"开启并保存后开始学习，也可以先添加常用句"),R(236,328,808,360),caption,p.muted,DT_CENTER);
       }
       Text(buffer,L"只在本机加密保存；不上传，不读取文档或剪贴板。",R(212,476,832,500),caption,p.muted);
       Text(buffer,L"密码、隐私字段跳过学习；暂停后保留词句，可随时清除。",R(212,500,832,524),caption,p.muted);
@@ -126,7 +129,7 @@ struct View {
     if(item.CtlID==FontBox||item.CtlID==ThemeBox){if(item.itemID==UINT(-1))return;Fill(item.hDC,item.rcItem,(item.itemState&ODS_SELECTED)?p.selection:p.background);wchar_t text[80]{};SendMessageW(item.hwndItem,CB_GETLBTEXT,item.itemID,reinterpret_cast<LPARAM>(text));auto r=item.rcItem;r.left+=D(10);Label(item.hDC,text,r,body,(item.itemState&ODS_DISABLED)?p.muted:p.text);return;}
     wchar_t text[80]{};GetWindowTextW(item.hwndItem,text,80);const bool nav=item.CtlID>=NavInput&&item.CtlID<=NavAbout;
     if(nav){const bool selected=int(item.CtlID)-NavInput==page;Fill(item.hDC,item.rcItem,p.background);Rounded(item.hDC,item.rcItem,D(8),selected?p.selection:hot?p.hover:p.background,selected?p.selection:p.background);auto r=item.rcItem;r.left+=D(18);Label(item.hDC,text,r,strong,selected?p.accent:p.muted);if(selected)Fill(item.hDC,{D(4),D(12),D(7),D(32)},p.accent);if(focus){r=item.rcItem;InflateRect(&r,-D(3),-D(3));FocusOutline(item.hDC,r,D(6),p.accent);}return;}
-    Fill(item.hDC,item.rcItem,Canvas(Dark()));SurfaceButton(item.hDC,item.rcItem,text,(item.CtlID>=LearningToggle&&item.CtlID<=RefreshPhrases)?body:strong,D(8),p,item.CtlID==SaveButton||(item.CtlID==LearningToggle&&current.learning),disabled,pressed,hot,focus);
+    Fill(item.hDC,item.rcItem,Canvas(Dark()));SurfaceButton(item.hDC,item.rcItem,text,(item.CtlID>=LearningToggle&&item.CtlID<=RefreshPhrases)?body:strong,D(8),p,item.CtlID==SaveButton||(item.CtlID==LearningToggle&&saved.learning),disabled,pressed,hot,focus);
   }
 };
 LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
@@ -150,19 +153,44 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
   if(message==WM_SETTINGCHANGE){v->Sync();return 0;}
   if(message==WM_NOTIFY&&reinterpret_cast<NMHDR*>(lp)->idFrom==PhraseList){if(reinterpret_cast<NMHDR*>(lp)->code==LVN_ITEMCHANGED)EnableWindow(GetDlgItem(window,DeletePhrase),ListView_GetNextItem(v->phrase_list,-1,LVNI_SELECTED)>=0);return 0;}
   if(message==WM_COMMAND){int id=LOWORD(wp),event=HIWORD(wp);
-    if(id>=NavInput&&id<=NavAbout){v->page=id-NavInput;if(v->page==2){v->ReloadPhrases();if(!v->learning_error)v->status=L"学习只保存在这台电脑。开关修改后，请保存并应用。";}v->Sync();return 0;}
-    if(id==LearningToggle){v->current.learning=!v->current.learning;v->status=v->current.learning?L"保存后开始学习已确认的中文词句；已有词句也可作为候选。":L"保存后暂停学习和个人候选；已保存词句仍可查看或清除。";v->Sync();return 0;}
+    if(id>=NavInput&&id<=NavAbout){v->page=id-NavInput;v->status.clear();
+      if(v->page==2){v->ReloadPhrases();if(!v->learning_error)v->status=L"开启学习需保存。暂停立即生效。";}v->Sync();return 0;}
+    if(id==LearningToggle){
+      const auto user=v->UserRoot();
+      if(LearningEnabled(user)){
+        auto paused=v->saved;
+        paused.learning=false;
+        if(EnsureUserSettings(ModuleDir(),user)&&SavePreferences(user/L"settings.ini",paused,false,LearningWrite::only)){
+          v->saved.learning=v->current.learning=false;
+          v->status=L"已暂停学习和个人候选，已保存的词句仍可管理。";
+        }else v->status=L"未能暂停学习，请检查设置目录的写入权限。";
+      }else{
+        v->current.learning=!v->current.learning;
+        v->status=v->current.learning?L"已选中开启学习。请保存并应用。":L"已取消开启学习。";
+      }
+      v->Sync();return 0;
+    }
     if(id==RefreshPhrases){v->ReloadPhrases();if(!v->learning_error)v->status=L"已刷新本地词句。";v->Sync();return 0;}
     if(id==AddPhrase){PhraseDialog dialog{v->instance,window};dialog.root=v->UserRoot();dialog.initial=v->current.schema;dialog.dark=v->Dark();if(dialog.Show()){v->ReloadPhrases();v->status=v->saved.learning?L"常用句已保存在本机，下次输入对应编码即可选择。":L"常用句已保存。开启本地学习并保存后，输入对应编码即可使用。";}v->Sync();return 0;}
-    if(id==DeletePhrase){int selected=ListView_GetNextItem(v->phrase_list,-1,LVNI_SELECTED);if(selected>=0&&size_t(selected)<v->phrases.size()&&MessageBoxW(window,L"删除选中的本地词句？以后再次使用时仍可能重新学到。",L"删除本地词句",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES){LocalLearning data(v->UserRoot());v->status=(EnsureUserSettings(ModuleDir(),v->UserRoot())&&SavePreferences(v->UserRoot()/L"settings.ini",v->saved,false,true)&&data.Remove(v->phrases[size_t(selected)]))?L"已删除选中的本地词句。":L"未能删除，请检查本地目录权限。";v->ReloadPhrases();v->Sync();}return 0;}
-    if(id==ClearPhrases){if(MessageBoxW(window,L"清除所有学习词句与手动常用句，同时暂停学习？此操作无法撤销。",L"清除本地记忆",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){auto value=v->saved;value.learning=false;if(EnsureUserSettings(ModuleDir(),v->UserRoot())&&SavePreferences(v->UserRoot()/L"settings.ini",value,false,true)){v->current.learning=v->saved.learning=false;LocalLearning data(v->UserRoot());v->status=data.Clear()?L"已清除全部本地词句，并暂停学习。":L"学习已暂停；清除文件失败，请检查目录权限后重试。";}else v->status=L"未能暂停学习，未执行清除。请检查设置目录权限。";v->ReloadPhrases();v->Sync();}return 0;}
+    if(id==DeletePhrase){int selected=ListView_GetNextItem(v->phrase_list,-1,LVNI_SELECTED);if(selected>=0&&size_t(selected)<v->phrases.size()&&MessageBoxW(window,L"删除选中的本地词句？以后再次使用时仍可能重新学到。",L"删除本地词句",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES){LocalLearning data(v->UserRoot());v->status=(EnsureUserSettings(ModuleDir(),v->UserRoot())&&SavePreferences(v->UserRoot()/L"settings.ini",v->saved,false,LearningWrite::invalidate)&&data.Remove(v->phrases[size_t(selected)]))?L"已删除选中的本地词句。":L"未能删除，请检查本地目录权限。";v->ReloadPhrases();v->Sync();}return 0;}
+    if(id==ClearPhrases){if(MessageBoxW(window,L"清除所有学习词句与手动常用句，同时暂停学习？此操作无法撤销。",L"清除本地记忆",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){auto value=v->saved;value.learning=false;if(EnsureUserSettings(ModuleDir(),v->UserRoot())&&SavePreferences(v->UserRoot()/L"settings.ini",value,false,LearningWrite::reset)){v->current.learning=v->saved.learning=false;LocalLearning data(v->UserRoot());v->status=data.Clear()?L"已清除全部本地词句，并暂停学习。":L"学习已暂停；清除文件失败，请检查目录权限后重试。";}else v->status=L"未能暂停学习，未执行清除。请检查设置目录权限。";v->ReloadPhrases();v->Sync();}return 0;}
     if(id==OpenLearningFolder){auto root=v->UserRoot();if(!root.empty()&&PlainLocalPath(root)&&EnsureUserSettings(ModuleDir(),root))ShellExecuteW(window,L"open",root.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
     if(id>=SchemeCard&&id<SchemeCard+int(ime::kSchemaCount)){v->Choose(uint32_t(id-SchemeCard));return 0;}
     if((id==FontBox||id==ThemeBox)&&event==CBN_SELCHANGE){v->current.display.font_size=12+int(SendMessageW(v->font_box,CB_GETCURSEL,0,0));v->current.display.theme=int(SendMessageW(v->theme_box,CB_GETCURSEL,0,0));v->Changed();return 0;}
     if(id==ResetButton){if(v->page==0){v->current.schema=v->current.pinyin=1;v->current.double_schema=2;}else if(v->page==1)v->current.display={};v->Changed();return 0;}
     if(id==SaveButton){bool apply=v->page==0||v->current.schema!=v->saved.schema||v->current.pinyin!=v->saved.pinyin||v->current.double_schema!=v->saved.double_schema;auto user=v->preview_root.empty()?UserDataRoot():v->preview_root;
-      if(EnsureUserSettings(ModuleDir(),user)&&SavePreferences(user/L"settings.ini",v->current,apply)){v->saved=v->current;v->status=v->page==2?(v->current.learning?L"已开启本地学习。只有确认的中文词句会保存在本机。":L"已暂停本地学习和个人候选；已有词句仍保留。稍后可继续。"):L"✓ 已保存。下次输入生效，当前未确认的编码会取消。";}else v->status=L"保存失败，请检查设置目录的写入权限。";v->Sync();return 0;}
+      if(EnsureUserSettings(ModuleDir(),user)&&SavePreferences(user/L"settings.ini",v->current,apply,v->current.learning!=v->saved.learning?LearningWrite::change:LearningWrite::preserve)){v->current.learning=LearningEnabled(user);v->saved=v->current;v->status=v->page==2?(v->current.learning?L"已开启本地学习。只有确认的中文词句会保存在本机。":L"已暂停本地学习和个人候选；已有词句仍保留。稍后可继续。"):L"✓ 已保存。下次输入生效，当前未确认的编码会取消。";}else v->status=L"保存失败，请检查设置目录的写入权限。";v->Sync();return 0;}
     if(id==HelpButton){auto file=ModuleDir()/L"TESTING.txt";ShellExecuteW(window,L"open",file.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
+  }
+  if(message==WM_CLOSE){
+    if(!v->current.Equals(v->saved)){
+      const int answer=MessageBoxW(window,L"是否保存尚未应用的更改？",L"言舟 · 设置",MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON3);
+      if(answer==IDYES){
+        SendMessageW(window,WM_COMMAND,SaveButton,0);
+        if(!v->current.Equals(v->saved))return 0;
+      }else if(answer!=IDNO)return 0;
+    }
+    DestroyWindow(window);return 0;
   }
   if(message==WM_DESTROY){PostQuitMessage(0);return 0;}return DefWindowProcW(window,message,wp,lp);
 }

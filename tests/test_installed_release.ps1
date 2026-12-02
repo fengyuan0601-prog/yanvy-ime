@@ -118,6 +118,9 @@ function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$Data
   $dll32 = '"' + (Join-Path $runtime 'YANVY-TSF-x86.dll') + '"'
   Invoke-Checked -Name "$Prefix-x86-com" -File (Join-Path $runtime 'YANVY-Check-x86.exe') -Arguments @($dll32)
   Invoke-Checked -Name "$Prefix-enable-user" -File $installedSetup -Arguments @('--enable-user') -User $User
+  if ($ExpectedVersion -ne '0.1.6') {
+    Invoke-Checked -Name "$Prefix-verify-user" -File $installedSetup -Arguments @('--verify-user-configuration') -User $User
+  }
 }
 
 $qaName = 'YanvyQA' + [guid]::NewGuid().ToString('N').Substring(0,8)
@@ -182,6 +185,14 @@ try {
   }
   Invoke-Checked -Name 'clean-owned-data' -File $setup -Arguments @('--worker-cleanup-data',$movedArgument) -User $credential
   if (Test-Path -LiteralPath $moved) { throw 'Owned data remains after uninstall cleanup' }
+
+  Invoke-Checked -Name 'reinstall-prepare' -File $setup -Arguments @('--worker-prepare-data',$movedArgument) -User $credential
+  Invoke-Checked -Name 'reinstall-without-reboot' -File $setup -Arguments @('--worker-install',$movedArgument,'1')
+  Test-Installed 'reinstall' $version $moved $credential
+  Invoke-Checked -Name 'reinstall-disable-user' -File (Join-Path $runtime 'YANVY-Setup.exe') -Arguments @('--disable-user') -User $credential
+  Invoke-Checked -Name 'reinstall-uninstall' -File (Join-Path $runtime 'Uninstall.exe') -Arguments @('--worker-uninstall',('"' + $runtime + '"')) -Allowed @(0,3010)
+  Test-MachineRegistration $currentId ''
+  Invoke-Checked -Name 'reinstall-clean-data' -File $setup -Arguments @('--worker-cleanup-data',$movedArgument) -User $credential
 
   $commit = (git rev-parse HEAD).Trim()
   if ($LASTEXITCODE -ne 0) { throw 'Cannot record source commit' }
