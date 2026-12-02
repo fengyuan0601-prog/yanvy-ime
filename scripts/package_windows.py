@@ -85,8 +85,11 @@ def main():
         raise SystemExit("Commit the reviewed sources before creating a distributable package.")
     records={str(f.relative_to(a.stage)).replace("\\","/"):hashlib.sha256(f.read_bytes()).hexdigest()
              for f in a.stage.rglob("*") if f.is_file()}
+    github_source=os.environ.get("GITHUB_SHA")==commit and os.environ.get("GITHUB_REPOSITORY")
     info={"version":VERSION,"channel":CHANNEL,"architecture":"x64","unsigned":True,
-          "source_commit":commit,"source_url":f"https://github.com/fengyuan0601-prog/yanvy-ime/tree/{commit}",
+          "source_commit":commit,
+          "source_url":f"https://github.com/{github_source}/tree/{commit}" if github_source else None,
+          "source_archive":f"YANVY-{VERSION}-corresponding-source-{commit[:7]}.zip",
           "created_at_utc":datetime.now(timezone.utc).isoformat(),"rime":"1.10.0",
           "files_sha256":records,"rime_build":rime_build,
           "toolchain":{
