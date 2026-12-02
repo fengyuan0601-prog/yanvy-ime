@@ -141,6 +141,20 @@ try {
   Grant-QAAccess $writable $account.SID 'Modify'
   $env:TEMP = $env:TMP = $writable
 
+  if (!$Upgrade) {
+    # The hosted process is elevated. The data payload must instead be
+    # exercised by the disposable standard account, as in desktop setup.
+    $fixtures = Join-Path $work 'source-fixtures'
+    $testFolder = Join-Path $fixtures 'tests'
+    $nsisFolder = Join-Path $fixtures 'platforms/windows/installer'
+    New-Item -ItemType Directory -Path $testFolder,$nsisFolder | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'test_user_data_installer.py') -Destination $testFolder
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../platforms/windows/installer/user_data.nsi') -Destination $nsisFolder
+    $test = Join-Path $testFolder 'test_user_data_installer.py'
+    $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+    Invoke-Checked -Name 'data-payload-boundaries' -File (Get-Command python).Source -Arguments @(('"' + $test + '"'),'--makensis',('"' + $nsis + '"'),'--temp-dir',('"' + $writable + '"')) -User $credential
+  }
+
   if ($Upgrade) {
     $oldSetup = Join-Path $work "setup-$UpgradeVersion.exe"
     Invoke-WebRequest -Uri "https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v$UpgradeVersion/YANVY-$UpgradeVersion-windows-x64-setup.exe" -OutFile $oldSetup

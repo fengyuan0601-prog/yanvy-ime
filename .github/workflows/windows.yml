@@ -193,8 +193,6 @@ jobs:
           python tests/test_installer_transaction.py --fixture-binary build/windows/Release/YANVY-Setup-Fixture.exe --makensis $nsis --temp-dir $work
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/test_installer_real_check.py --stage $stage --server-binary build/windows/Release/YANVY-Server.exe --fixture-binary build/windows/Release/YANVY-Setup-Fixture.exe --probe-binary build/windows/Release/YANVY-Setup.exe --makensis $nsis --temp-dir $work
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/test_user_data_installer.py --makensis $nsis --temp-dir $work
           exit $LASTEXITCODE
       - name: Package the release installer
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
