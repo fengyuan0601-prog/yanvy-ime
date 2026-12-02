@@ -76,6 +76,7 @@ struct View {
   }
   DWORD cleanup_result=0;bool cleanup_done=false;
   InstallerPhase diagnostic_phase=InstallerPhase::unknown;
+  InstallerPhase configuration_phase=InstallerPhase::unknown;
   std::filesystem::path previous_install,previous_data,uninstall_data;
   UpgradeBrokerSnapshot upgrade_broker;
   bool broker_checked=false,old_broker_stopped=false;
@@ -103,8 +104,23 @@ struct View {
   }
   std::filesystem::path Runtime()const{return uninstall?ModuleDir():MachineRuntimeRoot(kVersion);}
   std::filesystem::path Self()const{wchar_t path[32768]{};GetModuleFileNameW(nullptr,path,32768);return path;}
+  static InstallerPhase UserPhase(Stage step){
+    switch(step){
+      case Stage::enable_user:return InstallerPhase::user_profile;
+      case Stage::stop_legacy:return InstallerPhase::cleanup;
+      case Stage::apply_schema:return InstallerPhase::user_scheme;
+      case Stage::verify_broker:return InstallerPhase::broker_readiness;
+      default:return InstallerPhase::user_configuration;
+    }
+  }
+  void ConfigurationFailed(DWORD code,InstallerPhase phase){
+    if(configuration_failed)return;
+    configuration_failed=true;
+    result=code?code:ERROR_GEN_FAILURE;
+    configuration_phase=phase;
+  }
   bool Spawn(const std::filesystem::path& executable,const std::wstring& arguments,Stage next){
-    if(next!=Stage::cleanup_data)diagnostic_phase=next==Stage::prepare_data?InstallerPhase::data_prepare:next==Stage::stop_legacy?InstallerPhase::cleanup:InstallerPhase::user_configuration;
+    if(next!=Stage::cleanup_data)diagnostic_phase=next==Stage::prepare_data?InstallerPhase::data_prepare:UserPhase(next);
     std::wstring command=L"\""+executable.wstring()+L"\" "+arguments;
     STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION process{};
     if(!CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,executable.parent_path().c_str(),&startup,&process))return false;
@@ -136,7 +152,7 @@ struct View {
     if(const DWORD permission=InstallerUserPermission()){startup_blocked=true;diagnostic_phase=InstallerPhase::startup;Fail(permission);return;}
     // A retry can select a different path. Cleanup ownership never transfers
     // from a previous failed attempt to the newly selected directory.
-    configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;
+    configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;configuration_phase=InstallerPhase::unknown;
     if(!ValidInstallPath(target)){diagnostic_phase=InstallerPhase::destination;result=10;status=L"位置无效：请选择本地普通文件夹。";page=3;Refresh();return;}
     const auto root=UserDataRoot();
     if(root.empty()||!PlainLocalPath(root)){Fail(ERROR_CANT_ACCESS_FILE);return;}
@@ -198,11 +214,11 @@ struct View {
   void Finish(){
     page=2;stage=Stage::none;
     const bool runtime_trusted=uninstall||SUCCEEDED(ValidateMachineRuntime(Runtime()));
-    if(!runtime_trusted){configuration_failed=true;result=ERROR_ACCESS_DENIED;}
+    if(!runtime_trusted)ConfigurationFailed(ERROR_ACCESS_DENIED,InstallerPhase::user_configuration);
     if(!uninstall&&runtime_trusted&&!broker_checked){
       broker_checked=true;StartBroker(Runtime());status=L"正在确认新版引擎已启动…";
       if(UserStep(L"YANVY-Setup.exe",L"--verify-current-broker",Stage::verify_broker))return;
-      configuration_failed=true;result=GetLastError();
+      ConfigurationFailed(GetLastError(),InstallerPhase::broker_readiness);
     }
     if(!cleanup_done&&runtime_trusted&&MayCleanupPreviousInstallation(uninstall,configuration_failed,broker_checked)){
       cleanup_done=true;
@@ -227,7 +243,7 @@ struct View {
         if(!SameMachinePath(previous_data,previous_install))clean(previous_data,true);
       }
       if(cleanup_result){
-        if(uninstall){configuration_failed=true;result=cleanup_result;diagnostic_phase=InstallerPhase::cleanup;}
+        if(uninstall)ConfigurationFailed(cleanup_result,InstallerPhase::cleanup);
         else if(!configuration_failed)diagnostic_phase=InstallerPhase::cleanup;
       }
     }
@@ -249,21 +265,21 @@ struct View {
         if(cleanup==ERROR_SUCCESS){cleanup=RemoveRunEntry(run,L"YANVY");
           const auto legacy=RemoveRunEntry(run,L"YANVY-dev");if(cleanup==ERROR_SUCCESS)cleanup=legacy;
           RegCloseKey(run);}
-        if(cleanup!=ERROR_SUCCESS&&cleanup!=ERROR_FILE_NOT_FOUND&&cleanup!=ERROR_PATH_NOT_FOUND){configuration_failed=true;result=DWORD(cleanup);}
+        if(cleanup!=ERROR_SUCCESS&&cleanup!=ERROR_FILE_NOT_FOUND&&cleanup!=ERROR_PATH_NOT_FOUND)ConfigurationFailed(DWORD(cleanup),InstallerPhase::cleanup);
         Finish();return;
       }
       status=L"正在为当前用户启用言舟…";
       if(UserStep(L"YANVY-Setup.exe",L"--enable-user",Stage::enable_user))return;
-      configuration_failed=true;result=GetLastError();Finish();return;
+      ConfigurationFailed(GetLastError(),InstallerPhase::user_profile);Finish();return;
     }
-    if(code!=0){configuration_failed=true;result=code;if(finished==Stage::stop_legacy)diagnostic_phase=InstallerPhase::cleanup;}
+    if(code!=0)ConfigurationFailed(code,UserPhase(finished));
     if(finished==Stage::enable_user){
       status=L"正在切换到新版引擎…";std::wstring stop=L"--stop-previous-brokers";
       if(upgrade_broker.pid&&!old_broker_stopped)stop+=L" "+std::to_wstring(upgrade_broker.pid)+L" "+std::to_wstring(upgrade_broker.created)+L" \""+previous_install.wstring()+L"\"";
       if(UserStep(L"YANVY-Setup.exe",stop,Stage::stop_legacy))return;
-      configuration_failed=true;result=GetLastError();
+      ConfigurationFailed(GetLastError(),InstallerPhase::cleanup);
     }
-    if(finished==Stage::enable_user||finished==Stage::stop_legacy){status=L"正在保存所选输入方案…";if(UserStep(L"YANVY-Settings.exe",L"--apply-schema "+std::to_wstring(schema),Stage::apply_schema))return;configuration_failed=true;result=GetLastError();}
+    if(finished==Stage::enable_user||finished==Stage::stop_legacy){status=L"正在保存所选输入方案…";if(UserStep(L"YANVY-Settings.exe",L"--apply-schema "+std::to_wstring(schema),Stage::apply_schema))return;ConfigurationFailed(GetLastError(),InstallerPhase::user_scheme);}
     Finish();
   }
 };
@@ -271,7 +287,7 @@ LRESULT CALLBACK NotesProc(HWND window,UINT message,WPARAM wp,LPARAM lp){
   if(message==WM_CREATE){auto view=static_cast<View*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(view));
     auto data=FindResourceW(view->instance,MAKEINTRESOURCEW(102),RT_RCDATA);std::wstring text;
     if(view->show_diagnostics){
-      auto phase=view->diagnostic_phase;
+      auto phase=view->configuration_failed?view->configuration_phase:view->diagnostic_phase;
       if(view->result==26||(view->result&0xffff0000u)==0xa1260000u)phase=InstallerPhase::engine_check;
       auto raw=FormatInstallerDiagnostic(phase,view->result,CollectInstallerEnvironment());
       for(size_t index=0;index<raw.size();++index){if(raw[index]==L'\n'&&(index==0||raw[index-1]!=L'\r'))text+=L'\r';text+=raw[index];}

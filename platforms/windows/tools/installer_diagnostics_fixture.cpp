@@ -22,6 +22,8 @@ int wmain() {
       std::wstring(DiagnosticExitCategory(ERROR_CANCELLED))!=L"authorization-cancelled"||
       std::wstring(DiagnosticExitCategory(ERROR_ACCESS_DENIED))!=L"access-denied")return 7;
   if(actual.native_architecture==PROCESSOR_ARCHITECTURE_UNKNOWN || actual.process_architecture==PROCESSOR_ARCHITECTURE_UNKNOWN)return 5;
+  report=FormatInstallerDiagnostic(InstallerPhase::broker_readiness,0x80070102,env);
+  if(report.find(L"phase=broker-readiness\r\nresult=0x80070102\r\ncategory=timeout")==std::wstring::npos)return 8;
   // No collected machine details are written by this fixture.
   std::cout << "Minimal installer diagnostics and privacy whitelist PASS\n";
   return 0;

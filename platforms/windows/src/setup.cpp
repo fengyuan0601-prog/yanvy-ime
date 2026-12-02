@@ -312,7 +312,10 @@ int wmain(int argc, wchar_t** argv) {
   else if (option == L"--enable-user" && argc==2) hr=EnableUserProfile();
   else if (option == L"--verify-current-broker" && argc==2) {
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());
-    if(SUCCEEDED(hr))hr=yanvy::VerifyCurrentUpgradeBroker(yanvy::ModuleDir(),yanvy::CurrentUpgradeBrokerObjects());
+    // This is the installer cold-start check. A fresh desktop may still be
+    // loading the engine and dictionaries after the normal interactive budget.
+    constexpr DWORD cold_start_timeout_ms = 45000;
+    if(SUCCEEDED(hr))hr=yanvy::VerifyCurrentUpgradeBroker(yanvy::ModuleDir(),yanvy::CurrentUpgradeBrokerObjects(),cold_start_timeout_ms);
   }
   else if (option == L"--disable-user" && argc==2) {
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());
@@ -416,6 +419,8 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::cout << "result=0x" << std::hex << static_cast<unsigned long>(hr) << '\n';
   CoUninitialize();
+  if(option==L"--enable-user"||option==L"--verify-current-broker"||option==L"--stop-previous-brokers")
+    return SUCCEEDED(hr)?0:static_cast<int>(hr);
   return SUCCEEDED(hr) ? 0 : 1;
 }
 #endif

@@ -12,7 +12,7 @@ namespace yanvy {
 // an exit status alone cannot reliably identify which operation failed.
 enum class InstallerPhase {
   unknown, startup, data_prepare, machine_install, user_configuration, destination, extraction, dependencies, engine_launch, engine_check,
-  registration, rollback, cleanup, uninstall
+  registration, rollback, cleanup, uninstall, user_profile, user_scheme, broker_readiness
 };
 inline const wchar_t* DiagnosticPhaseName(InstallerPhase phase) {
   switch (phase) {
@@ -20,6 +20,9 @@ inline const wchar_t* DiagnosticPhaseName(InstallerPhase phase) {
     case InstallerPhase::data_prepare: return L"data-prepare";
     case InstallerPhase::machine_install: return L"machine-install";
     case InstallerPhase::user_configuration: return L"user-configuration";
+    case InstallerPhase::user_profile: return L"user-profile";
+    case InstallerPhase::user_scheme: return L"user-scheme";
+    case InstallerPhase::broker_readiness: return L"broker-readiness";
     case InstallerPhase::destination: return L"destination";
     case InstallerPhase::extraction: return L"extraction";
     case InstallerPhase::dependencies: return L"dependencies";
@@ -108,6 +111,7 @@ inline const wchar_t* DiagnosticExitCategory(DWORD code) {
     case ERROR_ELEVATION_REQUIRED: case 0x800702E4: return L"elevation-required";
     case ERROR_CANCELLED: case 0x800704C7: return L"authorization-cancelled";
     case ERROR_ACCESS_DENIED: case 0x80070005: return L"access-denied";
+    case WAIT_TIMEOUT: case 0x80070102: return L"timeout";
     case 0xC000001D: return L"illegal-instruction";
     case 0xC0000005: return L"access-violation";
     case 0xC000007B: return L"invalid-image-format";

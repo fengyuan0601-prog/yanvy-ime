@@ -122,6 +122,7 @@ function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$Data
   Invoke-Checked -Name "$Prefix-x86-com" -File (Join-Path $runtime 'YANVY-Check-x86.exe') -Arguments @($dll32)
   Invoke-Checked -Name "$Prefix-enable-user" -File $installedSetup -Arguments @('--enable-user') -User $User
   if ($Prefix -ne 'old') {
+    Invoke-Checked -Name "$Prefix-apply-user-scheme" -File (Join-Path $runtime 'YANVY-Settings.exe') -Arguments @('--apply-schema','1') -User $User
     Invoke-Checked -Name "$Prefix-verify-user" -File $installedSetup -Arguments @('--verify-user-configuration') -User $User
   }
 }
