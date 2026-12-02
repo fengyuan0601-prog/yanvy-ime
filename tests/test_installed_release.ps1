@@ -49,7 +49,7 @@ $steps = [ordered]@{}
 function Invoke-Checked {
   param(
     [string]$Name, [string]$File, [string[]]$Arguments,
-    [int[]]$Allowed = @(0), [pscredential]$User
+    [int[]]$Allowed = @(0), [pscredential]$User, [switch]$UseProfileEnvironment
   )
   $output = Join-Path $work "$Name.out"
   $errors = Join-Path $work "$Name.err"
@@ -65,6 +65,11 @@ function Invoke-Checked {
   if ($User) {
     $processArguments.Credential = $User
     $processArguments.LoadUserProfile = $true
+    if ($UseProfileEnvironment) {
+      # With alternate credentials this leaves the environment to Windows.
+      # Otherwise Start-Process passes the elevated runner's profile paths.
+      $processArguments.UseNewEnvironment = $true
+    }
   }
   $process = Start-Process @processArguments
   if (!$process.WaitForExit(90000)) {
@@ -122,7 +127,7 @@ function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$Data
   Invoke-Checked -Name "$Prefix-x86-com" -File (Join-Path $runtime 'YANVY-Check-x86.exe') -Arguments @($dll32)
   Invoke-Checked -Name "$Prefix-enable-user" -File $installedSetup -Arguments @('--enable-user') -User $User
   if ($Prefix -ne 'old') {
-    Invoke-Checked -Name "$Prefix-apply-user-scheme" -File (Join-Path $runtime 'YANVY-Settings.exe') -Arguments @('--apply-schema','1') -User $User
+    Invoke-Checked -Name "$Prefix-apply-user-scheme" -File (Join-Path $runtime 'YANVY-Settings.exe') -Arguments @('--apply-schema','1') -User $User -UseProfileEnvironment
     Invoke-Checked -Name "$Prefix-verify-user" -File $installedSetup -Arguments @('--verify-user-configuration') -User $User
   }
 }
