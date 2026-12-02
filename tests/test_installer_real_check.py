@@ -58,7 +58,7 @@ def main():
         (root/'stage-uninstall.nsh').write_text('\n'.join(lines)+'\n')
         source=(ROOT/'platforms/windows/installer/yanvy.nsi').read_text(encoding='utf-8-sig')
         source=source.replace(PRODUCT_KEY+'-dev',key_path+'-legacy').replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ').replace('$SMPROGRAMS',str(root/'shortcuts'))
-        runtime='$PROGRAMFILES64\\YANVY\\${YANVY_VERSION}'
+        runtime='$PROGRAMFILES64\\YANVY\\${YANVY_RUNTIME_DIRECTORY}'
         assert source.count(runtime)==2
         source=source.replace(runtime,str(target))
         source=source.replace('..\\..\\..\\assets\\brand\\yanvy.ico',str(ROOT/'assets/brand/yanvy.ico'))

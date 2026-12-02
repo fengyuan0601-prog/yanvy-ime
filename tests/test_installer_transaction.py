@@ -94,7 +94,7 @@ def main():
         assert PRODUCT_KEY in source
         source=source.replace(PRODUCT_KEY+'-dev',key_path+'-legacy').replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ')
         source=source.replace('$SMPROGRAMS',str(root/'shortcuts'))
-        runtime='$PROGRAMFILES64\\YANVY\\${YANVY_VERSION}'
+        runtime='$PROGRAMFILES64\\YANVY\\${YANVY_RUNTIME_DIRECTORY}'
         assert source.count(runtime)==2
         source=source.replace(runtime,str(new))
         icon=str(ROOT/'assets/brand/yanvy.ico')
