@@ -2,4 +2,5 @@
 #pragma once
 namespace yanvy {
 inline constexpr wchar_t kVersion[] = L"@YANVY_VERSION@";
+inline constexpr wchar_t kRuntimeDirectory[] = L"@YANVY_VERSION@-build.@YANVY_WINDOWS_VERSION@";
 }

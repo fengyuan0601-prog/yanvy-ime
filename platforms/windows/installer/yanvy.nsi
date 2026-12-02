@@ -11,7 +11,8 @@ Unicode true
 !include "${STAGE}-version.nsh"
 Name "言舟 · YANVY ${YANVY_VERSION}"
 OutFile "${OUTPUT}"
-InstallDir "$PROGRAMFILES64\YANVY\${YANVY_VERSION}"
+!define YANVY_RUNTIME_DIRECTORY "${YANVY_VERSION}-build.${YANVY_WINDOWS_VERSION}"
+InstallDir "$PROGRAMFILES64\YANVY\${YANVY_RUNTIME_DIRECTORY}"
 ; The public native bootstrap requests UAC, sets a protected temp, then launches this
 ; internal payload with its elevated token and inherited environment.
 RequestExecutionLevel user
@@ -75,7 +76,7 @@ Function .onInit
   SetRegView 64
   SetShellVarContext all
   ; The privileged payload never installs code into a user-chosen directory.
-  StrCmp $INSTDIR "$PROGRAMFILES64\YANVY\${YANVY_VERSION}" +3
+  StrCmp $INSTDIR "$PROGRAMFILES64\YANVY\${YANVY_RUNTIME_DIRECTORY}" +3
     SetErrorLevel 41
     Abort
   ReadEnvStr $DataDir "YANVY_DATA_LOCATION"

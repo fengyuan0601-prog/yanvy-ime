@@ -260,7 +260,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [fresh, upgrade]
+        scenario: [fresh, upgrade, upgrade-preview]
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
@@ -277,7 +277,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $package = @(Get-ChildItem -LiteralPath build/release-delivery -File -Filter '*-setup.exe')
           if ($package.Count -ne 1) { throw 'Expected exactly one release installer' }
-          ./tests/test_installed_release.ps1 -Installer $package[0].FullName -Report build/windows-install-verification.json -Upgrade:($env:YANVY_TEST_SCENARIO -eq 'upgrade')
+          $prior = if ($env:YANVY_TEST_SCENARIO -eq 'upgrade-preview') { '0.2.1-preview' } else { '0.2.0' }
+          ./tests/test_installed_release.ps1 -Installer $package[0].FullName -Report build/windows-install-verification.json -Upgrade:($env:YANVY_TEST_SCENARIO -ne 'fresh') -UpgradeVersion $prior
       - uses: actions/upload-artifact@v4
         with:
           name: windows-install-verification-${{ matrix.scenario }}

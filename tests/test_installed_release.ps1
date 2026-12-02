@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory)][string]$Installer,
   [Parameter(Mandatory)][string]$Report,
   [switch]$Upgrade,
-  [ValidateSet('0.1.6','0.2.0')][string]$UpgradeVersion='0.2.0'
+  [ValidateSet('0.1.6','0.2.0','0.2.1-preview')][string]$UpgradeVersion='0.2.0'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -24,6 +24,9 @@ if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $legacyUn
 $installerFile = Get-Item -LiteralPath $Installer
 $version = $installerFile.VersionInfo.FileVersion
 if ($version -notmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$') { throw 'The release test expects a release or release-candidate installer' }
+$release = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../version.json') -Raw | ConvertFrom-Json
+if ($release.version -ne $version) { throw 'The installer and source release versions differ' }
+$currentRuntime = Join-Path $machine "$version-build.$($release.windows_version)"
 $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Report)
 if (Test-Path -LiteralPath $reportPath) { throw 'The report must use a new path' }
 
@@ -109,8 +112,8 @@ function Test-MachineRegistration([string]$Id, [string]$Runtime) {
 }
 
 function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$DataRoot, [pscredential]$User) {
-  $runtime = Join-Path $machine $ExpectedVersion
-  $key = if ($Prefix -eq "old") { $legacyUninstallKey } else { $uninstallKey }
+  $runtime = if ($Prefix -eq 'old') { Join-Path $machine $ExpectedVersion } else { $currentRuntime }
+  $key = if ($Prefix -eq 'old' -and $UpgradeVersion -ne '0.2.1-preview') { $legacyUninstallKey } else { $uninstallKey }
   $registration = Get-ItemProperty -LiteralPath $key
   if ($registration.DisplayVersion -ne $ExpectedVersion -or $registration.InstallLocation -ne $runtime) {
     throw "$Prefix registered the wrong runtime"
@@ -163,10 +166,13 @@ try {
 
   if ($Upgrade) {
     $oldSetup = Join-Path $work "setup-$UpgradeVersion.exe"
-    Invoke-WebRequest -Uri "https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v$UpgradeVersion/YANVY-$UpgradeVersion-windows-x64-setup.exe" -OutFile $oldSetup
-    $digest = if ($UpgradeVersion -eq '0.2.0') {
-      '07226618622f6ff07df5c7dd50ea1c67a5904a2f8f7e35db81a2d495640ace9a'
-    } else { 'ad443461d702ffa066ed35ce39ff2925304b819524b4e13aa3a19fbbb3b01df1' }
+    $oldVersion = $UpgradeVersion -replace '-preview$',''
+    Invoke-WebRequest -Uri "https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v$UpgradeVersion/YANVY-$oldVersion-windows-x64-setup.exe" -OutFile $oldSetup
+    $digest = switch ($UpgradeVersion) {
+      '0.2.1-preview' { 'dab1a95a1402544622bd424890120c8d4e53a0b4a1a9595845101e6e5c521e79' }
+      '0.2.0' { '07226618622f6ff07df5c7dd50ea1c67a5904a2f8f7e35db81a2d495640ace9a' }
+      '0.1.6' { 'ad443461d702ffa066ed35ce39ff2925304b819524b4e13aa3a19fbbb3b01df1' }
+    }
     if ((Get-FileHash -LiteralPath $oldSetup).Hash -ne $digest) {
       throw 'Prior installer does not match the published digest'
     }
@@ -174,7 +180,7 @@ try {
     $oldArgument = '"' + $previousData + '"'
     Invoke-Checked -Name 'old-prepare' -File $oldSetup -Arguments @('--worker-prepare-data',$oldArgument) -User $credential
     Invoke-Checked -Name 'old-install' -File $oldSetup -Arguments @('--worker-install',$oldArgument,'1')
-    Test-Installed 'old' $UpgradeVersion $previousData $credential
+    Test-Installed 'old' $oldVersion $previousData $credential
     $marker = Join-Path $previousData 'unrelated.txt'
     Set-Content -LiteralPath $marker -Value 'Keep this unexpected acceptance fixture.'
   }
@@ -190,7 +196,7 @@ try {
   Test-Installed 'new' $version $chosen $credential
   if ($Upgrade) {
     if ($UpgradeVersion -eq '0.1.6') { Test-MachineRegistration $oldId '' }
-    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $machine "$UpgradeVersion\YANVY-TSF.dll"))) {
+    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $machine "$oldVersion\YANVY-TSF.dll"))) {
       throw 'Upgrade did not retire the unlocked old runtime or preserve the unrelated file'
     }
   }
@@ -202,7 +208,7 @@ try {
   Test-Installed 'repair' $version $moved $credential
   Invoke-Checked -Name 'clean-unused-data' -File $setup -Arguments @('--worker-cleanup-data',$quoted) -User $credential
   if (Test-Path -LiteralPath $chosen) { throw 'Unused prepared data remains after cleanup' }
-  $runtime = Join-Path $machine $version
+  $runtime = $currentRuntime
   Invoke-Checked -Name 'disable-user' -File (Join-Path $runtime 'YANVY-Setup.exe') -Arguments @('--disable-user') -User $credential
   Invoke-Checked -Name 'uninstall' -File (Join-Path $runtime 'Uninstall.exe') -Arguments @('--worker-uninstall',('"' + $runtime + '"')) -Allowed @(0,3010)
   Test-MachineRegistration $currentId ''

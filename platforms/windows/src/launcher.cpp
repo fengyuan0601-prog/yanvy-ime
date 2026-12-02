@@ -19,7 +19,7 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   if(!yanvy::ValidInstallPath(target))return 10;
   if(schema>=ime::kSchemaCount)return 10;
   if(uninstall&&(target!=yanvy::ModuleDir()||FAILED(yanvy::ValidateMachineRuntime(target))))return 41;
-  const auto machine=uninstall?target:yanvy::MachineRuntimeRoot(yanvy::kVersion);
+  const auto machine=uninstall?target:yanvy::MachineRuntimeRoot(yanvy::kRuntimeDirectory);
   if(!uninstall&&FAILED(yanvy::PrepareMachineRuntime(machine)))return 41;
   yanvy::FileLease transaction;
   const auto lock_path=yanvy::MachineStoreRoot().parent_path()/L"YANVY-Transaction.lock";
@@ -198,12 +198,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
     else if(option==L"--check-path"&&count==3)result=yanvy::ValidInstallPath(args[2])?0:10;
     else if(option==L"--check-fallback"&&count==2){
       auto home=std::filesystem::path(L"C:\\Users\\Example\\AppData\\Local");
-      result=(yanvy::SelectDefaultInstall(false,home)==home/L"Programs"/L"YANVY"/yanvy::kVersion&&
-          yanvy::ResolveInstallPath(std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion)==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
-          yanvy::ResolveInstallPath(L"D:\\YANVY\\0.1.0-rc.4")==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
-          yanvy::ResolveInstallPath(L"D:\\YANVY\\0.1.0")==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
-          yanvy::ResolveInstallPath(L"D:\\YANVY")==std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion&&
-          yanvy::ResolveInstallPath(L"D:\\apps")==std::filesystem::path(L"D:\\apps\\YANVY")/yanvy::kVersion)?0:1;
+      const auto current=std::filesystem::path(L"D:\\YANVY")/yanvy::kRuntimeDirectory;
+      const auto previous=std::filesystem::path(L"D:\\YANVY")/yanvy::kVersion;
+      result=(current!=previous&&yanvy::VersionDirectoryName(current.filename().wstring())&&
+          yanvy::SelectDefaultInstall(false,home)==home/L"Programs"/L"YANVY"/yanvy::kRuntimeDirectory&&
+          yanvy::ResolveInstallPath(current)==current&&yanvy::ResolveInstallPath(previous)==current&&
+          yanvy::ResolveInstallPath(L"D:\\YANVY\\0.1.0-rc.4")==current&&
+          yanvy::ResolveInstallPath(L"D:\\YANVY")==current&&
+          yanvy::ResolveInstallPath(L"D:\\apps")==std::filesystem::path(L"D:\\apps\\YANVY")/yanvy::kRuntimeDirectory)?0:1;
     }
 #ifndef YANVY_PREVIEW_ONLY
     else if(option==L"--worker-prepare-data"&&count==3)result=DataWorker(instance,args[2],false);

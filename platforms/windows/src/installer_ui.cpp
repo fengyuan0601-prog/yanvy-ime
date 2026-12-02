@@ -102,7 +102,7 @@ struct View {
         selected=ResolveSelectedInstallPath(selected,empty,reusable);
         if(ValidInstallPath(selected)){target=selected;status=L"可直接修改上方完整路径；设置和缓存单独保存。";}else status=L"请选择本地普通文件夹，不使用网络路径或链接。";Refresh();}}
   }
-  std::filesystem::path Runtime()const{return uninstall?ModuleDir():MachineRuntimeRoot(kVersion);}
+  std::filesystem::path Runtime()const{return uninstall?ModuleDir():MachineRuntimeRoot(kRuntimeDirectory);}
   std::filesystem::path Self()const{wchar_t path[32768]{};GetModuleFileNameW(nullptr,path,32768);return path;}
   static InstallerPhase UserPhase(Stage step){
     switch(step){
@@ -184,7 +184,7 @@ struct View {
     if(result==10)return L"目录已有文件，或不是有效的本地词库位置。";
     if(result==11)return L"已有安装未通过同包完整性确认，原文件已保留。请查看诊断。";
     if(result==kPackageMismatch)return diagnostic_phase==InstallerPhase::machine_install
-        ? L"系统组件目录仍有文件。若刚卸载，请重启后再试。" : L"词库目录已有其他文件，请选择空文件夹。";
+        ? L"系统组件与本安装包不匹配，原文件已保留。请查看诊断。" : L"词库目录已有其他文件，请选择空文件夹。";
     if(result==kSetupTempUnavailable)return L"无法写入用户临时目录。请检查目录权限和可用空间。";
     if(result==20||result==21)return L"文件处理失败，请检查所选目录的磁盘空间和权限。";
     if(result==23)return L"组件或系统依赖无法加载，请查看诊断。";
