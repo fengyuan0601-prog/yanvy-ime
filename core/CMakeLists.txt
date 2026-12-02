@@ -24,6 +24,23 @@ target_link_libraries(ime_core PUBLIC ${RIME_LIBRARY})
 target_compile_definitions(ime_core PRIVATE YANVY_DISTRIBUTION_VERSION="${YANVY_CORE_VERSION}")
 add_executable(ime-core main.cpp)
 target_link_libraries(ime-core PRIVATE ime_core)
+if(WIN32)
+  enable_language(RC)
+  # librime 1.10 uses narrow file APIs in several dependency adapters.
+  # Tell Windows to use UTF-8 in our engine processes, independently of the
+  # system code page. The TSF DLL leaves its host application's locale alone.
+  function(yanvy_utf8_engine_host target)
+    set(core_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    target_sources(${target} PRIVATE "${core_dir}/windows_utf8.rc")
+    target_include_directories(${target} PRIVATE "${core_dir}")
+    set_source_files_properties("${core_dir}/windows_utf8.rc"
+      PROPERTIES OBJECT_DEPENDS "${core_dir}/windows_utf8.manifest")
+    if(MSVC)
+      target_link_options(${target} PRIVATE /MANIFEST:NO)
+    endif()
+  endfunction()
+  yanvy_utf8_engine_host(ime-core)
+endif()
 if(MINGW)
   target_link_options(ime-core PRIVATE -municode -static -static-libgcc -static-libstdc++)
 endif()
