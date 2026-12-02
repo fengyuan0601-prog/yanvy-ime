@@ -220,12 +220,40 @@ jobs:
           $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
           Copy-Item -LiteralPath build/windows/Release/YANVY-Installer.exe -Destination (Join-Path $dist.FullName "YANVY-$version-windows-x64-setup.exe")
           Copy-Item -LiteralPath (Join-Path $stage 'BUILD-INFO.json') -Destination $dist.FullName
+          $product = Join-Path $dist.FullName "YANVY-$version-windows-x64-setup.exe"
+          $pe = [IO.File]::ReadAllBytes($product)
+          $optional = [BitConverter]::ToInt32($pe,0x3c) + 24
+          if (([BitConverter]::ToUInt16($pe,$optional + 70) -band 0x4000) -eq 0) { throw 'GUARD_CF missing on the final installer' }
       - name: Upload release installer for machine acceptance
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         uses: actions/upload-artifact@v4
         with:
           name: windows-release-installer
           path: build/windows/release-delivery/
+          if-no-files-found: error
+      - name: Package matching corresponding source and checksums
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $dist = (Resolve-Path build/windows/release-delivery).Path
+          $info = Get-Content -Raw (Join-Path $dist 'BUILD-INFO.json') | ConvertFrom-Json
+          $boost = Join-Path (Resolve-Path .deps).Path 'boost_1_92_0.7z'
+          Invoke-WebRequest -Uri 'https://archives.boost.io/release/1.92.0/source/boost_1_92_0.7z' -OutFile $boost
+          $sources = New-Item -ItemType Directory -Path build/windows/release-sources
+          python scripts/package_corresponding_source.py --librime-root .deps/librime --boost-archive $boost --rime-build .deps/rime-minimal --temp-dir build/windows --output (Join-Path $sources.FullName $info.source_archive)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -LiteralPath $dist,$sources.FullName -File | Sort-Object Name | ForEach-Object {
+            ((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()) + '  ' + $_.Name
+          } | Set-Content -Encoding ascii -LiteralPath (Join-Path $sources.FullName 'SHA256SUMS.txt')
+      - name: Upload corresponding source and checksums
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-source
+          path: build/windows/release-sources/
+          compression-level: 0
           if-no-files-found: error
   installed-release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
