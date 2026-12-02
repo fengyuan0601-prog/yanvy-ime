@@ -51,8 +51,11 @@ inline LearningScope ReadLearningScope(ITfContext* context, TfEditCookie cookie)
   const HRESULT result = input->GetInputScopes(&scopes, &count);
   struct FreeScopes { InputScope* value; ~FreeScopes() { CoTaskMemFree(value); } } free{scopes};
   if (FAILED(result) || !scopes || !count || count > 64) return LearningScope::Unavailable;
-  for (UINT i=0; i<count; ++i)
-    if (!LearnableScope(scopes[i])) return LearningScope::Restricted;
-  return LearningScope::Ordinary;
+  bool declared_text=true;
+  for (UINT i=0; i<count; ++i) {
+    if(scopes[i]==IS_DEFAULT)declared_text=false;
+    else if(!LearnableScope(scopes[i]))return LearningScope::Restricted;
+  }
+  return declared_text?LearningScope::Ordinary:LearningScope::Unavailable;
 }
 }

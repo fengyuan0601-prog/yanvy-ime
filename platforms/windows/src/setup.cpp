@@ -11,11 +11,46 @@
 #include "settings_compat.hpp"
 #include <wrl/client.h>
 #include <iostream>
+#include <fstream>
 #include <algorithm>
 #include <cstring>
 
 using Microsoft::WRL::ComPtr;
 namespace {
+HRESULT RemoveInstallerSeed(const std::filesystem::path& root){
+  const auto path=root/L"settings.ini";
+  std::error_code error;
+  if(!std::filesystem::exists(path,error))return error?E_ACCESSDENIED:S_OK;
+  if(std::filesystem::file_size(path,error)>128||error)return S_FALSE;
+  std::ifstream input(path,std::ios::binary);
+  if(!input)return E_ACCESSDENIED;
+  const std::string raw{std::istreambuf_iterator<char>(input),{}};
+  input.close();
+  auto ini=raw;
+  ini.erase(std::remove(ini.begin(),ini.end(),'\r'),ini.end());
+  for(unsigned n=0;n<ime::kSchemaCount;++n){
+    const auto scheme=std::to_string(n);
+    auto expected="[input]\nschema="+scheme+"\n";
+    if(n)expected+="pinyin_schema="+scheme+"\n";
+    if(n>=2)expected+="double_schema="+scheme+"\n";
+    if(ini==expected)return DeleteFileW(path.c_str())?S_OK:HRESULT_FROM_WIN32(GetLastError());
+  }
+  return S_FALSE;
+}
+HRESULT CleanHistoricalSeeds(const std::filesystem::path& current){
+  for(const auto version:yanvy::kSettingsCompatibilityVersions){
+    const auto previous=yanvy::MachineRuntimeRoot(version);
+    if(yanvy::SameMachinePath(previous,current))continue;
+    std::error_code error;
+    if(!std::filesystem::is_directory(previous,error)||error||FAILED(yanvy::ValidateMachineRuntime(previous)))continue;
+    auto entry=std::filesystem::directory_iterator(previous,error);
+    if(error||entry==std::filesystem::directory_iterator()||entry->path().filename()!=L"settings.ini")continue;
+    entry.increment(error);
+    if(!error&&entry==std::filesystem::directory_iterator()&&RemoveInstallerSeed(previous)==S_OK)
+      RemoveDirectoryW(previous.c_str());
+  }
+  return S_OK;
+}
 const GUID* const categories[] = { &GUID_TFCAT_TIP_KEYBOARD, &yanvy::kCategorySystraySupport, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER };
 template<class Function> Function LoadProcedure(HMODULE module,const char* name) {
   const auto address=GetProcAddress(module,name);Function result=nullptr;
@@ -250,6 +285,13 @@ int wmain(int argc, wchar_t** argv) {
     // Recheck protection here, and never undo existing entries on a failure.
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());
     if(SUCCEEDED(hr))hr=Register(true,yanvy::ModuleDir(),yanvy::RegistrationMode::repair);
+  }
+  else if(option==L"--prune-installer-seed"&&machine&&argc==4&&IsUserAnAdmin()){
+    const auto target=std::filesystem::path(argv[3]),own=yanvy::ModuleDir();
+    hr=yanvy::ValidateMachineRuntime(own);
+    if(SUCCEEDED(hr))hr=yanvy::ValidatePreviousCleanup(target);
+    if(SUCCEEDED(hr))hr=RemoveInstallerSeed(target);
+    if(SUCCEEDED(hr))hr=CleanHistoricalSeeds(own);
   }
   else if(option==L"--restore-settings-entries"&&machine&&argc==3){
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());

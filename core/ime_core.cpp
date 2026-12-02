@@ -276,6 +276,28 @@ Snapshot Engine::State() {
 }
 
 Snapshot Engine::Key(int keycode, int modifiers, bool finalize_wubi) {
+  if (!(modifiers & ~3) && keycode >= 32 && keycode < 127) {
+    const char* literal = nullptr;
+    switch (keycode) {
+      case '$': literal = u8"￥"; break;
+      case '/': literal = "/"; break;
+      case '=': literal = "="; break;
+      case '\\': literal = u8"、"; break;
+      case '[': literal = u8"【"; break;
+      case ']': literal = u8"】"; break;
+      case '<': literal = u8"《"; break;
+      case '>': literal = u8"》"; break;
+      case '~': literal = "~"; break;
+    }
+    if (literal) {
+      auto before = State();
+      if (!before.ascii_mode && before.input.empty()) {
+        before.handled = true;
+        before.commit = literal;
+        return before;
+      }
+    }
+  }
   if(keycode==' '&&modifiers==0){
     auto before=State();
     if(before.schema=="wubi86"&&!before.input.empty()&&before.candidates.empty()){
@@ -284,6 +306,13 @@ Snapshot Engine::Key(int keycode, int modifiers, bool finalize_wubi) {
   }
   const bool handled = api_->process_key(session_, keycode, modifiers);
   auto state = State();
+  if (handled && keycode == '$' && !state.candidates.empty() && state.candidates.front() == u8"￥") {
+    auto yuan = SelectCandidateOnPage(0);
+    if (yuan.handled) {
+      yuan.commit.insert(0,state.commit);
+      return yuan;
+    }
+  }
   if(finalize_wubi&&handled&&modifiers==0&&keycode>='a'&&keycode<='z'&&state.schema=="wubi86"&&
      state.commit.empty()&&state.input.size()==4&&state.input.find_first_not_of("abcdefghijklmnopqrstuvwxyz")==std::string::npos&&
      state.page==0&&state.last_page&&state.candidates.size()==1){

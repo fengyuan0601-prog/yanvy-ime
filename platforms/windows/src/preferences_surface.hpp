@@ -119,7 +119,8 @@ struct View {
     BitBlt(dc,0,0,bounds.right,bounds.bottom,buffer,0,0,SRCCOPY);SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);EndPaint(window,&paint);
   }
   void DrawControl(DRAWITEMSTRUCT& item){
-    const auto p=Palette::Get(Dark());const bool focus=item.itemState&ODS_FOCUS,disabled=item.itemState&ODS_DISABLED,pressed=item.itemState&ODS_SELECTED,hot=SurfaceHot(item.hwndItem);
+    const auto p=Palette::Get(Dark());const bool focus=(item.itemState&ODS_FOCUS)&&!(item.itemState&ODS_NOFOCUSRECT)&&
+        !(SendMessageW(window,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS),disabled=item.itemState&ODS_DISABLED,pressed=item.itemState&ODS_SELECTED,hot=SurfaceHot(item.hwndItem);
     if(item.CtlID>=SchemeCard&&item.CtlID<SchemeCard+ime::kSchemaCount){
       const uint32_t schema=item.CtlID-SchemeCard;const bool selected=schema==current.schema;auto rect=item.rcItem;
       Fill(item.hDC,rect,Canvas(Dark()));Rounded(item.hDC,rect,D(11),selected?p.selection:hot?p.hover:p.background,selected||focus?p.accent:p.border);

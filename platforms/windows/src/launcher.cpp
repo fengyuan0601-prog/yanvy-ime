@@ -22,7 +22,8 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   const auto machine=uninstall?target:yanvy::MachineRuntimeRoot(yanvy::kVersion);
   if(!uninstall&&FAILED(yanvy::PrepareMachineRuntime(machine)))return 41;
   yanvy::FileLease transaction;
-  const DWORD locked=transaction.Acquire(yanvy::MachineStoreRoot().parent_path()/L"YANVY-Transaction.lock");
+  const auto lock_path=yanvy::MachineStoreRoot().parent_path()/L"YANVY-Transaction.lock";
+  const DWORD locked=transaction.Acquire(lock_path);
   if(locked)return int(locked);
   // This flag is set only by this worker after comparing the existing runtime
   // with the manifest embedded in THIS installer, never its BUILD-INFO.json.
@@ -89,6 +90,12 @@ int Worker(HINSTANCE instance,bool uninstall,const std::filesystem::path& target
   DeleteFileW(payload.c_str());
   remove_temp.prune_root=uninstall&&(code==0||code==3010);
   remove_temp.after_restart=code==3010;
+  if(remove_temp.prune_root){
+    transaction.Release();
+    // DeleteFile cannot remove a marker acquired by another process with
+    // our exclusive share mode after releasing this worker's handle.
+    DeleteFileW(lock_path.c_str());
+  }
   return int(code);
 }
 

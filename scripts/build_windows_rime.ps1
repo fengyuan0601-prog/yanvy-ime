@@ -52,7 +52,7 @@ $flags=@('-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DCMAKE_POLICY_VERSION_MINIM
   '-DBUILD_SHARED_LIBS=ON','-DBUILD_SEPARATE_LIBS=OFF','-DBUILD_TEST=OFF',
   '-DENABLE_LOGGING=OFF','-DENABLE_EXTERNAL_PLUGINS=OFF','-DBUILD_STATIC=ON',
   "-DCMAKE_PREFIX_PATH=$prefix","-DCMAKE_INSTALL_PREFIX=$dist",
-  '-DCMAKE_SHARED_LINKER_FLAGS=-static -static-libgcc -static-libstdc++ -Wl,--no-insert-timestamp')
+  '-DCMAKE_SHARED_LINKER_FLAGS=-static -static-libgcc -static-libstdc++ -s -Wl,--no-insert-timestamp')
 Invoke-CMake -E env 'RIME_PLUGINS=' $CMake -S $upstreamRoot -B $build @flags
 Invoke-CMake --build $build --target install -j $Jobs
 Write-Output $dist

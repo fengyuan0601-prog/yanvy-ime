@@ -107,14 +107,15 @@ class PersonalizedEngine {
     }
   }
 
-  void BuildMenu(const std::wstring& revision) noexcept {
+  void BuildMenu(const std::wstring& revision,bool automatic) noexcept {
     try {
       if (!LocalLearning::Code(raw_.input) || !engine_.CaretAtEnd()) return;
       const auto entries = learning_.Suggest(Schema(), raw_.input);
-      for (const auto& entry : entries) choices_.push_back({entry.text, 0, true});
+      for (const auto& entry : entries) if(automatic||entry.manual)choices_.push_back({entry.text, 0, true});
       personal_count_ = choices_.size();
       if (personal_count_) {
         menu_revision_ = revision;
+        menu_automatic_=automatic;
         FillPage();
       }
     } catch (...) {
@@ -175,9 +176,10 @@ class PersonalizedEngine {
 
   InputResult Process(int key, uint32_t modifiers, uint16_t receipt, bool select) {
     pending_.reset();
-    const bool allowed = (modifiers & kLearningAllowed) && LearningEnabled(user_);
-    const auto revision = allowed ? LearningRevision(user_) : std::wstring{};
-    modifiers &= ~kLearningAllowed;
+    const bool personal=(modifiers&(kLearningAllowed|kManualPhrasesAllowed))&&LearningEnabled(user_);
+    const bool automatic=personal&&(modifiers&kLearningAllowed);
+    const auto revision=personal?LearningRevision(user_):std::wstring{};
+    modifiers &= ~(kLearningAllowed|kManualPhrasesAllowed);
     const std::string code = raw_.input;
     const std::string preedit = raw_.preedit;
     const int cursor = raw_.cursor;
@@ -185,7 +187,7 @@ class PersonalizedEngine {
 
     if (HasOverlay()) {
       const int row = RequestedRow(key, modifiers, select);
-      const bool same_scope = allowed && revision == menu_revision_;
+      const bool same_scope=personal&&automatic==menu_automatic_&&revision==menu_revision_;
       if (row >= 0) {
         if (size_t(row) >= PageCount()) {
           if (!same_scope) ResetMenu();
@@ -205,7 +207,7 @@ class PersonalizedEngine {
         } else {
           raw_ = engine_.SelectCandidate(choice.index);
         }
-        return Finish(code, preedit, cursor, was_at_end, same_scope, receipt, revision, 0);
+        return Finish(code,preedit,cursor,was_at_end,personal,automatic&&same_scope,receipt,revision,0);
       }
       if (!same_scope) ResetMenu();
       else if (Navigate(key, modifiers)) return Handled();
@@ -216,14 +218,15 @@ class PersonalizedEngine {
       raw_ = engine_.SelectCandidateOnPage(size_t(key));
     } else {
       bool finalize_wubi=true;
-      if(allowed&&Schema()==0&&was_at_end&&code.size()==3&&
+      if(personal&&Schema()==0&&was_at_end&&code.size()==3&&
           modifiers==0&&key>='a'&&key<='z'){
         auto full_code=code+static_cast<char>(key);
-        finalize_wubi=learning_.Suggest(0,full_code).empty();
+        const auto entries=learning_.Suggest(0,full_code);
+        finalize_wubi=std::none_of(entries.begin(),entries.end(),[&](const auto& entry){return automatic||entry.manual;});
       }
       raw_ = engine_.Key(key, int(modifiers),finalize_wubi);
     }
-    return Finish(code, preedit, cursor, was_at_end, allowed, receipt, revision, select ? 0 : key);
+    return Finish(code,preedit,cursor,was_at_end,personal,automatic,receipt,revision,select?0:key);
   }
 
   InputResult Handled(bool select_again=false) const {
@@ -233,11 +236,11 @@ class PersonalizedEngine {
   }
 
   InputResult Finish(const std::string& code, const std::string& preedit, int cursor,
-                     bool was_at_end, bool allowed, uint16_t receipt, const std::wstring& revision, int key) {
-    if (allowed && was_at_end) Stage(receipt, revision, code, key);
+                     bool was_at_end,bool personal,bool automatic,uint16_t receipt, const std::wstring& revision, int key) {
+    if (automatic && was_at_end) Stage(receipt, revision, code, key);
     if (raw_.input != code || raw_.preedit != preedit || raw_.cursor != cursor || !raw_.commit.empty()) {
       ResetMenu();
-      if (allowed) BuildMenu(revision);
+      if(personal)BuildMenu(revision,automatic);
     }
     auto state = Display();
     state.commit = std::exchange(raw_.commit, {});
@@ -252,7 +255,7 @@ class PersonalizedEngine {
   std::vector<Choice> choices_;
   std::wstring menu_revision_;
   size_t personal_count_ = 0, rime_index_ = 0, page_ = 0, highlight_ = 0;
-  bool rime_at_end_ = false;
+  bool rime_at_end_ = false,menu_automatic_=false;
   std::optional<Pending> pending_;
 };
 }

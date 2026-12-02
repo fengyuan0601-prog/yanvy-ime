@@ -73,6 +73,18 @@ def main():
             check(schema+"_commits_once",double[2]["commit"]=="你好" and not double[2]["input"])
             check(schema+"_cancels_without_commit",not double[4]["input"] and not double[4]["commit"])
 
+        # Idle symbols must leave the next digit for the host rather than
+        # opening a symbol menu and consuming the digit as a selection.
+        for schema in ("wubi86", "pinyin_simp"):
+            for key, literal in (("$","￥"),("=","="),("/","/"),("\\","、"),("[","【")):
+                symbol, digit = run(["schema "+schema,"key "+key,"key 1"])[1:]
+                check(f"{schema}_literal_{ord(key)}_preserves_next_digit",
+                      symbol["commit"] == literal and not symbol["input"] and
+                      not digit["input"] and (not digit["handled"] or digit["commit"]=="1"))
+        yuan = run(["schema pinyin_simp","keys nihao","key $","key 5"])
+        check("pinyin_yuan_commits_pending_phrase_without_eating_digit",
+              yuan[2]["commit"]=="你好￥" and not yuan[2]["input"] and not yuan[3]["input"])
+
         switch = run(["schema pinyin_simp", "keys nihao", "schema wubi86", "state"])
         check("schema_switch_cancels_pending_text", not switch[2]["input"] and not switch[2]["commit"])
         reject = subprocess.run([str(binary), str(shared), str(user)], input="schema untrusted\nquit\n",

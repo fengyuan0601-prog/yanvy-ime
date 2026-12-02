@@ -156,8 +156,15 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   }
   HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
-  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override { Cancel(); return S_OK; }
-  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext*) override { Cancel(); return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override {
+    ComPtr<ITfDocumentMgr> focused;
+    if(manager_&&SUCCEEDED(manager_->GetFocus(&focused)))return OnSetFocus(focused.Get(),nullptr);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext* removed) override {
+    if(removed&&context_.Get()==removed){Cancel();BindContext(nullptr);}
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) override {
 #ifdef YANVY_TSF_HOST_FIXTURE
     InterlockedIncrement(&host_diagnostics.document_focus);
@@ -495,8 +502,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if (old && context) {
       Edit(context.Get(),[old,context](TfEditCookie ec) {
         ComPtr<ITfRange> range;
-        if (SUCCEEDED(old->GetRange(&range))) range->SetText(ec,0,L"",0);
-        return old->EndComposition(ec);
+        HRESULT cleared=old->GetRange(&range);
+        if(SUCCEEDED(cleared))cleared=range->SetText(ec,0,L"",0);
+        return SUCCEEDED(cleared)?old->EndComposition(ec):cleared;
       });
     }
   }
@@ -616,16 +624,30 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   }
   bool HoldInput(ITfContext* context,const yanvy::Request& request) {
     active_=false;
-    if(!recovering_){recovery_code_=last_.input;recovering_=true;}
+    if(!recovering_){recovery_code_=last_.input;recovering_=true;recovery_started_=GetTickCount64();}
+    bool consumed=request.op==yanvy::Op::Select&&!recovery_code_.empty();
     if(request.op==yanvy::Op::Input){
       const uint32_t key=request.key&yanvy::kKeyCodeMask;
       if(key==0xff1b){Cancel();return true;}
-      if(key==0xff08&&!recovery_code_.empty())recovery_code_.pop_back();
-      if(((key>='a'&&key<='z')||key=='\'')&&recovery_code_.size()<(schema_==0?4u:128u))
-        recovery_code_.push_back(wchar_t(key));
+      if(key==0xff0d&&!recovery_code_.empty()){
+        yanvy::Response literal{};
+        literal.ok=yanvy::kResponseOk;
+        std::copy(recovery_code_.begin(),recovery_code_.end(),literal.commit);
+        bool wrote=false;
+        if(Apply(context,literal,wrote)||wrote){recovery_code_.clear();return true;}
+        return true;
+      }
+      if(key==0xff08&&!recovery_code_.empty()){recovery_code_.pop_back();consumed=true;}
+      if((key>='a'&&key<='z')||key=='\''){
+        if(recovery_code_.size()<(schema_==0?4u:128u))recovery_code_.push_back(wchar_t(key));
+        consumed=true;
+      }
+      if(!recovery_code_.empty()&&(key==' '||(key>='0'&&key<='9')))consumed=true;
     }
     yanvy::Response pending{};
-    pending.ok=yanvy::kResponseOk|yanvy::kBrokerRecovering;
+    if(!consumed)return false;
+    pending.ok=yanvy::kResponseOk|(GetTickCount64()-recovery_started_>=3000?
+        yanvy::kBrokerUnavailable:yanvy::kBrokerRecovering);
     std::copy(recovery_code_.begin(),recovery_code_.end(),pending.input);
     bool wrote=false;
     if(!Apply(context,pending,wrote))Position(true);
@@ -663,6 +685,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
           case yanvy::LearningScope::Restricted: InterlockedIncrement(&host_diagnostics.scope_restricted); break;
         }
 #endif
+        if(scope==yanvy::LearningScope::Unavailable)request.modifiers|=yanvy::kManualPhrasesAllowed;
         if (scope == yanvy::LearningScope::Ordinary) {
           if (!++next_receipt_) ++next_receipt_;
           receipt = next_receipt_;
@@ -800,6 +823,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   bool learning_enabled_ = false,recovering_=false;
   ULONGLONG broker_start_=0;
   std::wstring recovery_code_;
+  ULONGLONG recovery_started_=0;
   bool ascii_=false,active_=false,applying_=false,preserved_=false,preserved_release_=false,shortcut_held_=false;
   RECT caret_{};
   yanvy::Response last_{};

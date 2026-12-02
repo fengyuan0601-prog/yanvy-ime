@@ -17,8 +17,8 @@ struct PhraseDialog {
       self->scheme=control(L"COMBOBOX",L"输入方案",CBS_DROPDOWNLIST,31,self->R(120,80,456,280));
       for(auto name:ime::kSchemaLabels)SendMessageW(self->scheme,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name));
       SendMessageW(self->scheme,CB_SETCURSEL,self->initial,0);
-      self->code=control(L"EDIT",L"",ES_AUTOHSCROLL,32,self->R(120,128,456,160));SendMessageW(self->code,EM_SETLIMITTEXT,160,0);
-      self->text=control(L"EDIT",L"",ES_AUTOHSCROLL,33,self->R(120,176,456,212));SendMessageW(self->text,EM_SETLIMITTEXT,80,0);
+      self->code=control(L"EDIT",L"",ES_AUTOHSCROLL,32,self->R(120,133,456,156));ImmAssociateContextEx(self->code,nullptr,0);SendMessageW(self->code,EM_SETLIMITTEXT,160,0);
+      self->text=control(L"EDIT",L"",ES_AUTOHSCROLL,33,self->R(120,183,456,206));SendMessageW(self->text,EM_SETLIMITTEXT,80,0);
       SetWindowTextW(self->code,L"");SetWindowTextW(self->text,L"");
       auto cancel=control(L"BUTTON",L"取消",BS_OWNERDRAW,IDCANCEL,self->R(232,288,336,328));TrackSurface(cancel);
       auto save=control(L"BUTTON",L"添加短语",BS_OWNERDRAW,IDOK,self->R(348,288,456,328));TrackSurface(save);SetFocus(self->code);return 0;
@@ -46,7 +46,7 @@ struct PhraseDialog {
   }
   bool Show(){
     dpi=owner?GetDpiForWindow(owner):GetDpiForSystem();font=Font(D(14));caption=Font(D(12));heading=Font(D(20),FW_SEMIBOLD);brush=CreateSolidBrush(Palette::Get(dark).background);
-    WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=L"YANVY.PhraseDialog";RegisterClassW(&wc);
+    WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));wc.lpszClassName=L"YANVY.PhraseDialog";RegisterClassW(&wc);
     RECT r=R(0,0,480,352);DWORD style=WS_CAPTION|WS_SYSMENU;AdjustWindowRectExForDpi(&r,style,FALSE,WS_EX_CONTROLPARENT,dpi);
     window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"添加常用词句",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,owner,nullptr,instance,this);
     if(window){BOOL value=dark;DwmSetWindowAttribute(window,20,&value,sizeof(value));CenterSurface(window);EnableWindow(owner,FALSE);ShowWindow(window,SW_SHOW);SetFocus(code);

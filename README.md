@@ -8,6 +8,8 @@
 
 ## 当前阶段
 
+0.2.1 面向最终功能封版。此后保持轻量维护，处理缺陷、安全与兼容性更新。封版验收范围见 [封版审计处置](docs/FINAL-AUDIT-0.2.1.md)。
+
 **Windows 11 x64 正式版 0.2.0**
 
 [下载 0.2.0 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.0/YANVY-0.2.0-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.0)

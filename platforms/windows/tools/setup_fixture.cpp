@@ -25,6 +25,7 @@ int wmain(int argc,wchar_t** argv){
   if(option==L"--has-legacy-profile") {
     int result=1;std::ifstream(root/L"legacy-profile-result.txt")>>result;return result;
   }
+  if(option==L"--prune-installer-seed")return 0;
   if(option==L"--restore-settings-entries"){
     int result=0;std::ifstream(root/L"settings-entries-result.txt")>>result;return result;
   }

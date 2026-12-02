@@ -250,7 +250,7 @@ int Serve(const std::filesystem::path& test_profile = {}) {
             } else if (owns && q.op == yanvy::Op::ConfirmCommit && q.key &&
                        q.key <= yanvy::kKeyCodeMask && !q.modifiers) {
               if (engine.Confirm(uint16_t(q.key))) r.ok = yanvy::kResponseOk;
-            } else if (owns && !(q.modifiers & ~(yanvy::kRimeModifiers|yanvy::kLearningAllowed)) &&
+            } else if (owns && !(q.modifiers & ~(yanvy::kRimeModifiers|yanvy::kLearningAllowed|yanvy::kManualPhrasesAllowed)) &&
                        (q.op == yanvy::Op::Input || q.op == yanvy::Op::Select ||
                         (q.op == yanvy::Op::Key && q.key <= yanvy::kKeyCodeMask))) {
               const int key = int(q.key & yanvy::kKeyCodeMask);

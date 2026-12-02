@@ -50,6 +50,13 @@ Var RepairHadInstallation
 Var RepairHadSettings
 Var RepairHadUninstaller
 Var UninstallScratch
+!macro RemovePackageFile Path
+  ${If} $UninstallScratch != ""
+    Delete "${Path}"
+  ${Else}
+    Delete /REBOOTOK "${Path}"
+  ${EndIf}
+!macroend
 
 Function .onInit
   ReadEnvStr $0 "YANVY_SETUP_TEMP_READY"
@@ -246,21 +253,7 @@ Section "言舟 Windows 输入法"
   ReadINIStr $1 "$INSTDIR\installation.ini" "paths" "data_root"
   StrCmpS $1 $DataDir +2
     Goto rollback
-  ReadEnvStr $0 "YANVY_SETUP_SCHEMA"
-  ; A missing optional schema is not a file-write failure.
-  ClearErrors
-  IntFmt $1 "%u" $0
-  ${If} $0 == $1
-  ${AndIf} $0 >= 0
-  ${AndIf} $0 <= 4
-    WriteINIStr "$INSTDIR\settings.ini" "input" "schema" $0
-    ${If} $0 > 0
-      WriteINIStr "$INSTDIR\settings.ini" "input" "pinyin_schema" $0
-      ${If} $0 >= 2
-        WriteINIStr "$INSTDIR\settings.ini" "input" "double_schema" $0
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
+  ; Preferences are saved by the original desktop process.
   ; TEST_POINT_AFTER_INSTALL_METADATA
   IfErrors rollback
   ClearErrors
@@ -316,6 +309,7 @@ Section "言舟 Windows 输入法"
       FileClose $1
       StrCpy $2 $2 6
       StrCmp $2 "YANVY " 0 old_cleanup_unsafe
+      ExecWait '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$PreviousDir"'
       StrCpy $R9 $INSTDIR
       StrCpy $INSTDIR $PreviousDir
       !include "${STAGE}-uninstall.nsh"
@@ -544,15 +538,35 @@ Section "Uninstall"
   ${EndIf}
   ExecWait '"$INSTDIR\YANVY-Server.exe" --stop' $0
   Sleep 600
-  ; Move the open launcher into the protected worker scratch directory
-  ; before queuing deletion, so the version path can be reused.
+  ExecWait '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$INSTDIR"'
+  ; Queue deletion only for retired names in the protected scratch directory.
   ReadEnvStr $UninstallScratch "TEMP"
-  ClearErrors
-  Rename "$INSTDIR\Uninstall.exe" "$UninstallScratch\retired-launcher.exe"
-  IfErrors launcher_retained
-    Delete /REBOOTOK "$UninstallScratch\retired-launcher.exe"
+  StrCpy $CleanupWarning 0
+  !macro RetireLoadedModule File
+    ${If} ${FileExists} "$INSTDIR\${File}"
+      ClearErrors
+      Rename "$INSTDIR\${File}" "$UninstallScratch\retired-${File}"
+      ${If} ${Errors}
+        Delete "$INSTDIR\${File}"
+        ${If} ${FileExists} "$INSTDIR\${File}"
+          StrCpy $CleanupWarning 1
+        ${EndIf}
+      ${Else}
+        Delete /REBOOTOK "$UninstallScratch\retired-${File}"
+      ${EndIf}
+    ${EndIf}
+  !macroend
+  !insertmacro RetireLoadedModule "YANVY-TSF.dll"
+  !insertmacro RetireLoadedModule "YANVY-TSF-x86.dll"
+  !insertmacro RetireLoadedModule "rime.dll"
+  !insertmacro RetireLoadedModule "YANVY-Server.exe"
+  !insertmacro RetireLoadedModule "YANVY-Settings.exe"
+  !insertmacro RetireLoadedModule "YANVY-Setup.exe"
+  !insertmacro RetireLoadedModule "YANVY-Check-x86.exe"
+  !insertmacro RetireLoadedModule "Uninstall.exe"
+  !insertmacro RetireLoadedModule "Uninstall-core.exe"
+  IfRebootFlag 0 +2
     RMDir /REBOOTOK "$UninstallScratch"
-  launcher_retained:
   !include "${STAGE}-uninstall.nsh"
   Delete "$INSTDIR\installation.ini"
   ; Remove only engine-generated fixed cache names; preserve unknown files
@@ -586,12 +600,11 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\言舟 YANVY\卸载.lnk"
   RMDir "$SMPROGRAMS\言舟 YANVY"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
-  Delete /REBOOTOK "$INSTDIR\Uninstall.exe"
-  Delete /REBOOTOK "$INSTDIR\Uninstall-core.exe"
   RMDir "$INSTDIR"
-  IfFileExists "$INSTDIR\*.*" 0 +3
-    IfRebootFlag 0 +2
-      RMDir /REBOOTOK "$INSTDIR"
+  ${If} $CleanupWarning != 0
+    SetErrorLevel 33
+    Goto uninstall_done
+  ${EndIf}
   IfRebootFlag 0 +3
     SetErrorLevel 3010
     Goto uninstall_done

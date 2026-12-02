@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "input_schemas.hpp"
 #include <sddl.h>
+#include <aclapi.h>
 #include <shlobj.h>
 #include <string>
 #include <filesystem>
@@ -90,13 +91,26 @@ inline std::filesystem::path UserDataRoot() {
   return root;
 #endif
 }
+inline bool OwnedByAccount(const std::filesystem::path& path,const std::wstring& sid) {
+  HANDLE object=CreateFileW(path.c_str(),READ_CONTROL,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+      nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+  if(object==INVALID_HANDLE_VALUE)return false;
+  PSID owner=nullptr,expected=nullptr;
+  PSECURITY_DESCRIPTOR descriptor=nullptr;
+  const DWORD status=GetSecurityInfo(object,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,&owner,nullptr,nullptr,nullptr,&descriptor);
+  CloseHandle(object);
+  const bool match=status==ERROR_SUCCESS&&owner&&ConvertStringSidToSidW(sid.c_str(),&expected)&&EqualSid(owner,expected);
+  if(expected)LocalFree(expected);
+  if(descriptor)LocalFree(descriptor);
+  return match;
+}
 // Called by the broker or a settings writer, never by the TSF key handler.
 inline void MigrateLegacyUserData(const std::filesystem::path& root){
   if(root.empty()||!PlainLocalPath(root)||GetDriveTypeW(L"E:\\")!=DRIVE_FIXED)return;
   const auto sid=UserSid();
   if(sid.empty())return;
   const auto legacy=std::filesystem::path(L"E:\\Codex\\Programs\\YANVY-UserData")/sid;
-  if(!PlainLocalPath(legacy))return;
+  if(!PlainLocalPath(legacy)||!OwnedByAccount(legacy,sid))return;
   std::error_code error;
   if(!std::filesystem::is_directory(legacy,error)||error)return;
   std::filesystem::create_directories(root,error);
@@ -114,7 +128,7 @@ inline void MigrateLegacyUserData(const std::filesystem::path& root){
   const auto transfer=[&](const std::filesystem::path& name,bool settings){
     const auto source=legacy/name,destination=root/name;
     if(!std::filesystem::is_regular_file(source,error)||error)return !error||error==std::errc::no_such_file_or_directory;
-    if(!PlainLocalPath(source)||!PlainLocalPath(destination))return false;
+    if(!PlainLocalPath(source)||!OwnedByAccount(source,sid)||!PlainLocalPath(destination))return false;
     if(std::filesystem::exists(destination,error))return !error;
     std::filesystem::create_directories(destination.parent_path(),error);if(error)return false;
     const auto staging=destination.parent_path()/(destination.filename().wstring()+L".legacy-import");

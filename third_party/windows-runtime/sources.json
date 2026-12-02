@@ -31,7 +31,7 @@
   },
   {
     "File": "LICENSE_1_0.txt",
-    "Ref": "boost-1.84.0",
+    "Ref": "boost-1.92.0",
     "Repo": "boostorg/boost",
     "Name": "boost"
   },

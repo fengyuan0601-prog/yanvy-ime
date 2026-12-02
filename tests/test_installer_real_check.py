@@ -52,7 +52,7 @@ def main():
                 winreg.SetValueEx(key,'InstallLocation',0,winreg.REG_SZ,str(old))
                 winreg.SetValueEx(key,'DisplayVersion',0,winreg.REG_SZ,'fixture-old')
         (root/'stage-version.nsh').write_text('!define YANVY_VERSION "0.1.0-rc.4"\n!define YANVY_WINDOWS_VERSION "0.1.0.6"\n')
-        lines=['Delete /REBOOTOK "$INSTDIR\\'+str(f.relative_to(stage)).replace('/','\\')+'"' for f in stage.rglob('*') if f.is_file()]
+        lines=['!insertmacro RemovePackageFile "$INSTDIR\\'+str(f.relative_to(stage)).replace('/','\\')+'"' for f in stage.rglob('*') if f.is_file()]
         directories=sorted((d for d in stage.rglob('*') if d.is_dir()),key=lambda d:len(d.parts),reverse=True)
         lines+=['RMDir "$INSTDIR\\'+str(d.relative_to(stage)).replace('/','\\')+'"' for d in directories]
         (root/'stage-uninstall.nsh').write_text('\n'.join(lines)+'\n')

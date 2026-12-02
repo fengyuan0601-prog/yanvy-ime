@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from release_version import VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +22,8 @@ def main():
     compiler = shutil.which("g++") or shutil.which("clang++")
     if not compiler:
         raise SystemExit("A C++17 compiler is required.")
-    cmd = [compiler, "-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror"]
+    cmd = [compiler, "-std=c++17", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
+           f'-DYANVY_DISTRIBUTION_VERSION="{VERSION}"']
     if args.rime_root:
         base = args.rime_root.resolve()
         include = base / "usr/include"

@@ -127,7 +127,8 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
   }else if(has_code_){
     const wchar_t* hint=L"暂无候选 · Enter 提交编码";
     if(state_.ok&kSelectAgain)hint=L"个人候选已暂停 · 可继续编辑编码";
-    if(state_.ok&kBrokerRecovering)hint=L"正在连接引擎 · 编码已保留";
+    if(state_.ok&kBrokerUnavailable)hint=L"引擎未就绪 · Enter 上屏编码 · Esc 取消";
+    else if(state_.ok&kBrokerRecovering)hint=L"正在连接引擎 · Enter 上屏编码";
     Label(dc,hint,{left+D(15),y,bounds.right-D(15),bounds.bottom-D(6)},small_,p.muted);
   }else{
     Label(dc,L"Ctrl+Space  中英切换",{left+D(15),top+D(44),bounds.right-D(15),top+D(68)},small_,p.muted);

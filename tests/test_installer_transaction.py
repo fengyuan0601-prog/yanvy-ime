@@ -34,7 +34,7 @@ def main():
     read_ini.restype=ctypes.c_uint32
     scenarios=('x86-check-failure','check-failure','check-crash','registration-failure','rollback-failure',
                'rollback-unregister-failure','legacy-registration-failure','legacy-rollback-failure',
-               'success','legacy-key-success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
+               'success','reinstall-without-reboot','legacy-key-success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
                'repair-success','repair-relocate','repair-register-failure','repair-metadata-failure',
                'repair-locked-dll','repair-missing-uninstaller','repair-without-verification','settings-entries-warning')
     if a.scenario and not set(a.scenario).issubset(scenarios):parser.error('Unknown scenario')
@@ -89,7 +89,7 @@ def main():
             if scenario=='repair-register-failure':(new/'repair-register-result.txt').write_text('1')
             repair_before={p.name:p.read_bytes() for p in new.iterdir()}
         (root/'stage-version.nsh').write_text('!define YANVY_VERSION "0.1.0-rc.1"\n!define YANVY_WINDOWS_VERSION "0.1.0.3"\n')
-        (root/'stage-uninstall.nsh').write_text('\n'.join('Delete /REBOOTOK "$INSTDIR\\'+p.name+'"' for p in stage.iterdir())+'\n')
+        (root/'stage-uninstall.nsh').write_text('\n'.join('!insertmacro RemovePackageFile "$INSTDIR\\'+p.name+'"' for p in stage.iterdir())+'\n')
         source=(ROOT/'platforms/windows/installer/yanvy.nsi').read_text(encoding='utf-8-sig')
         assert PRODUCT_KEY in source
         source=source.replace(PRODUCT_KEY+'-dev',key_path+'-legacy').replace(PRODUCT_KEY,key_path).replace(' HKLM ',' HKCU ')
@@ -198,25 +198,38 @@ def main():
             # Preferences migrate in the normal-user UI, never in this admin
             # payload. An arbitrary settings file remains user-owned.
             assert not (new/'settings.ini').exists()
-            (new/'settings.ini').write_text('[display]\nfont_size=19\n',encoding='ascii')
-            (new/'keep.txt').write_text('must survive exact-file removal')
+            if scenario!='reinstall-without-reboot':
+                (new/'settings.ini').write_text('[display]\nfont_size=19\n',encoding='ascii')
+                (new/'keep.txt').write_text('must survive exact-file removal')
+            # The real machine worker executes a protected copy. Running the
+            # fixture in place would lock the very file this test removes.
+            uninstaller=root/'uninstall-fixture-copy.exe'
+            shutil.copy2(new/'Uninstall-core.exe',uninstaller)
+            command=subprocess.list2cmdline([str(uninstaller)])+' /S _?='+str(new)
             if scenario=='uninstall-failure':
                 (new/'unregister-result.txt').write_text('1')
-                command=subprocess.list2cmdline([str(new/'Uninstall-core.exe')])+' /S _?='+str(new)
                 failed=subprocess.run(command,env=env,timeout=30)
                 assert failed.returncode==30
                 assert (new/'YANVY-Setup.exe').exists() and read_key('InstallLocation')==str(new)
                 assert (new/'fixture-trace.txt').read_text()=='check\nregister\nretire\nunregister\n'
                 (new/'unregister-result.txt').unlink()
-            command=subprocess.list2cmdline([str(new/'Uninstall-core.exe')])+' /S _?='+str(new)
             removed=subprocess.run(command,env=env,timeout=30)
-            assert removed.returncode in (0,3010)
+            assert removed.returncode in (0,3010),(scenario,removed.returncode)
             for _ in range(50):
                 if not (new/'YANVY-Setup.exe').exists():break
                 time.sleep(.1)
-            assert (new/'keep.txt').read_text()=='must survive exact-file removal'
-            assert (new/'settings.ini').exists() and not (new/'YANVY-Setup.exe').exists()
-            assert (new/'fixture-trace.txt').read_text()=='check\nregister\nretire\n'+('unregister\n' if scenario=='uninstall-failure' else '')+'unregister\nstop\n'
+            trace=new/'fixture-trace.txt'
+            assert trace.read_text()=='check\nregister\nretire\n'+('unregister\n' if scenario=='uninstall-failure' else '')+'unregister\nstop\n'
+            if scenario=='reinstall-without-reboot':
+                trace.unlink()
+                assert not any(new.iterdir()), 'uninstall left non-fixture files in the runtime'
+                retry=subprocess.run(install_command,env=env,timeout=90)
+                assert retry.returncode==0 and (new/'YANVY-Setup.exe').is_file(),('reinstall',retry.returncode)
+                again=subprocess.run(command,env=env,timeout=30)
+                assert again.returncode in (0,3010),(scenario,again.returncode)
+            else:
+                assert (new/'keep.txt').read_text()=='must survive exact-file removal'
+                assert (new/'settings.ini').exists() and not (new/'YANVY-Setup.exe').exists()
             try:read_key('InstallLocation')
             except FileNotFoundError:pass
             else:raise AssertionError('fixture uninstall key was not removed')

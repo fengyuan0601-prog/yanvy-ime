@@ -97,33 +97,16 @@ def main():
               "nsis":subprocess.check_output([str(a.makensis.resolve()),"/VERSION"],text=True).strip() if a.makensis else None,
           },
           "verification_scope":{
-              "0.2.1_audit":"See docs/AUDIT-0.2.1.md for the remediation scope. Use the test reports produced for this exact package to determine which checks passed.",
-              "0.2.0_release":"Machine worker fresh and 0.1.6 upgrade results are attached to the v0.2.0 GitHub release. See that release for Windows application acceptance and known limits.",
-              "dev1_usage":"Maintainer reports installed dev.1 is being used for real input; no complete application matrix",
-              "dev2_ui":"Native settings save/reopen/defaults and 18/32 font preview checked; painter rendered at 96/144/192 DPI",
-              "rc1":"65 core PASS/1 network-trace SKIP; 35 isolated v2 broker PASS; new NSIS transaction/path and preference fixtures PASS; native UI displayed",
-              "rc2":"65 core PASS/1 network-trace SKIP; 35 broker PASS; 18 ordered-edit checks; 6 isolated NSIS scenarios; 4 registration-removal failure injections and retries; 48 bounded candidate layouts; 15 paths; preferences and COM smoke PASS. See docs/RC2-READINESS.md for scope",
-              "rc3":"caret geometry failure/clipping checks and candidate layout fixture; installed rc2 files verified and rc2 core rechecked; real rc3 installation and application tests pending. See docs/RC3-READINESS.md",
-              "rc4":"15 path boundaries, synthetic no-E fallback, 7 isolated NSIS cases including Unicode/space, 35 v3 broker checks, native tray add/remove smoke; real installation and tray menu interaction remain unverified. See docs/RC4-READINESS.md",
-              "rc5":"real librime and isolated NSIS checks cover valid data, corrupted data and missing rime DLL; path-deduplication and failure categorization. User-reported target computer installation not yet verified. See docs/RC5-READINESS.md",
-              "rc6":"16 path checks; 35 broker checks with a simulated protected install directory; isolated user preference and tamper checks; 8 NSIS synthetic upgrade/rollback and 4 real-engine NSIS cases. Actual UAC installation and migration remain unverified. See docs/RC6-READINESS.md",
-              "rc7":"Notification-icon version negotiation and event decoding, synthetic upgrade transaction, 35 isolated broker checks, and path checks. Actual taskbar interaction and system upgrade remain unverified. See docs/RC7-READINESS.md",
-              "rc8":"Private real TSF compartment mode round trips; Windows real application hotkey interaction remains unverified. See docs/RC8-READINESS.md",
-              "rc9":"Legacy named-pipe compatibility and isolated x86 COM, mode and real-engine IPC tests. Real 32-bit and other application acceptance remains pending. See docs/RC9-READINESS.md",
-              "0.1.0_system_upgrade":"2026-10-29: rc.9 to 0.1.0 real administrator upgrade passed; 74 installed file hashes matched; x64/x86 COM and registration passed; one new broker; old profile retired. User confirmed Codex Chinese and Ctrl+Space round trips. User then reported tray menu displacement; do not treat that menu as accepted.",
-              "0.1.1_system_upgrade":"2026-10-29: real upgrade passed, 74 installed file hashes matched, current-version broker ownership verified; user confirmed menu placement. User then requested native brand plus Chinese/English mode button instead of a duplicate notification icon.",
-              "0.1.2_system_upgrade":"2026-10-29: installed fixed files matched all 74 staged hashes. User reported native button or clicks still failed and repeating the installer rejected the populated data directory; do not treat these interactions as accepted.",
-              "0.1.3_system_upgrade":"Installed fixed files matched all 74 staged hashes; profile, x64/x86 COM and new broker ownership passed. User confirmed the mode button left click works, but right click did not open settings. Retained 0.1.1/0.1.2 TSF modules referenced settings executables removed by upgrade cleanup.",
-              "0.1.4_upgrade_implementation":"0.1.4 restores missing known protected settings entry points and forwards them to the current runtime. A fixed settings action can be handled by the authenticated ordinary desktop broker; failures return HRESULT without input data. x64/x86 launch, compatibility and mode regressions passed; actual 0.1.4 installation and right-click acceptance were subsequently confirmed; see release audit. Private local TSF identity auto-instantiation fixture did not activate on this host; keep that failure separate from actual application results. No universal application compatibility claim",
-              "0.1.6_startup":"Token policy and actual ordinary Explorer launches checked on x64/x86; startup/data/machine/user stages and elevation/UAC diagnostics added. UAC-disabled admin desktop cannot supply an ordinary token. Target-device installation pending. See docs/INSTALLER-0.1.6.md.",
-              "0.1.5_ui":"Native settings window: scheme selection, font size 32, dark theme, save/reopen and defaults verified in an isolated user folder. Eighteen regression groups passed, including 68 core checks and one network trace skip. Installation UI, paths and native scale/state renders checked. Actual 0.1.5 UAC upgrade and installed taskbar/application acceptance remain unverified. See docs/UI-0.1.5.md."}}
+              "audit":"docs/AUDIT-0.2.1.md",
+              "evidence":"Refer to verification reports produced for this exact installer."
+          }}
     (a.stage/"BUILD-INFO.json").write_text(json.dumps(info,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     (a.stage/"YANVY-INSTALL-MARKER.txt").write_text("YANVY "+VERSION+"\n"+commit+"\n",encoding="utf-8")
     (a.stage.parent/(a.stage.name+"-version.nsh")).write_text(
         f'!define YANVY_VERSION "{VERSION}"\n!define YANVY_WINDOWS_VERSION "{WINDOWS_VERSION}"\n',encoding='utf-8')
     files=sorted((f for f in a.stage.rglob("*") if f.is_file()),key=lambda f:str(f))
     lines=['; Generated exact-file removal list. Never recursively delete a user-selected directory.']
-    lines += ['Delete /REBOOTOK "$INSTDIR\\'+str(f.relative_to(a.stage)).replace('/','\\')+'"' for f in files]
+    lines += ['!insertmacro RemovePackageFile "$INSTDIR\\'+str(f.relative_to(a.stage)).replace('/','\\')+'"' for f in files]
     directories=sorted((d for d in a.stage.rglob("*") if d.is_dir()),key=lambda d:len(d.parts),reverse=True)
     lines += ['RMDir "$INSTDIR\\'+str(d.relative_to(a.stage)).replace('/','\\')+'"' for d in directories]
     (a.stage.parent/(a.stage.name+"-uninstall.nsh")).write_text("\n".join(lines)+"\n",encoding="utf-8")

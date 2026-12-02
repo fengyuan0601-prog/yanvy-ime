@@ -67,6 +67,14 @@ int wmain(int argc,wchar_t** argv){
         return s;
       };
       engine.SelectSchema("pinyin_simp");
+      auto manual=type("hytx",yanvy::kManualPhrasesAllowed);
+      Check(!manual.candidates.empty()&&manual.candidates.front()==u8"收到，我会尽快处理。","known manual phrase usable in unspecified fields");
+      Check(press(' ',yanvy::kManualPhrasesAllowed).commit==u8"收到，我会尽快处理。","manual phrase commits without learning permission");
+      engine.Clear();auto restricted=type("hytx",0);
+      Check(restricted.candidates.empty()||restricted.candidates.front()!=u8"收到，我会尽快处理。","restricted context never displays manual phrases");
+      engine.Clear();auto unknown=type("nihao",yanvy::kManualPhrasesAllowed);
+      Check(!unknown.candidates.empty()&&unknown.candidates.front()==u8"你好","unknown fields do not display automatically learned phrases");
+      engine.Clear();
       auto s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"您好","learned phrase leads real pinyin candidates");
       auto raw=rime.CandidateSlice(0,200);std::set<std::string> seen(s.candidates.begin(),s.candidates.end());
       for(int i=0;i<150&&!s.last_page;++i){s=press(0xff56);seen.insert(s.candidates.begin(),s.candidates.end());}

@@ -15,6 +15,6 @@ Rime 引擎版本为 1.10.0，提交 `295cb2ab68f89ee9d3237c7d4b8033bda3f3b635`�
 - 其中 octagram 为 GPL-3.0，该组合 DLL 不能仅标成 BSD。Windows 分发应同时提供本项目前端和该引擎组合的对应源码，源码包应包含其构建脚本和依赖。该要求不改变各原创源文件自身的 BSD 许可。
 - 插件编入二进制与实际加载不同。`Engine` 明确只请求 `default` 模块（core/dict/gears），固定配置不允许 Lua、预测插件、外部脚本或任意方案；这并不减免组合二进制的许可义务。
 
-glog、leveldb、marisa-trie、OpenCC、yaml-cpp 的固定提交来自该 librime 提交的 submodule 记录；Boost 为上游构建脚本指定的 1.84.0。Lua 自身的许可另存于本目录。
+glog、leveldb、marisa-trie、OpenCC、yaml-cpp 的固定提交来自该 librime 提交的 submodule 记录；当前最小构建使用 Boost 1.92.0，历史官方 SDK 构建使用 Boost 1.84.0。Lua、octagram、predict 及 Lua 解释器的许可供核对 0.2.0 和更早的历史包。
 
 本地平台代码使用 E 盘既有 MinGW-w64/UCRT64、GCC 16.2.0 与 CMake 4.4.3 编译，静态链接 GCC/libstdc++/winpthreads 运行库。其许可与运行库例外一并保留。构建依赖取得只发生在开发时，产品运行不下载内容。

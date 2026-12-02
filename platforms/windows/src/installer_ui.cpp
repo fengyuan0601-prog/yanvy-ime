@@ -63,22 +63,29 @@ struct View {
   DWORD machine_result=0;
   bool startup_blocked=false,remove_learning=false;
   std::filesystem::path learning_root;
-  bool HasLearning()const{
+  bool learning_snapshot=false;
+  bool HasLearning()const{return learning_snapshot;}
+  void InspectLearning(){
+    if(learning_root.empty())return;
+    LocalLearning learning(learning_root);
     std::error_code error;
-    return !learning_root.empty()&&std::filesystem::is_regular_file(LocalLearning(learning_root).File(),error)&&!error;
+    learning_snapshot=std::filesystem::is_regular_file(learning.File(),error)&&!error;
+    if(learning_snapshot){
+      try{learning_snapshot=!learning.Entries().empty();}catch(...){/* Still offer removal of damaged data. */}
+    }
   }
   DWORD cleanup_result=0;bool cleanup_done=false;
   InstallerPhase diagnostic_phase=InstallerPhase::unknown;
   std::filesystem::path previous_install,previous_data,uninstall_data;
   UpgradeBrokerSnapshot upgrade_broker;
-  bool broker_checked=false;
+  bool broker_checked=false,old_broker_stopped=false;
   HFONT body{},caption_font{},headline{},brand{},strong{};HICON icon{};ULONG_PTR graphics{};
   HBRUSH white=CreateSolidBrush(Canvas()),card=CreateSolidBrush(RGB(255,255,255));
   std::filesystem::path target=DefaultInstall();std::wstring status;
   View(){Gdiplus::GdiplusStartupInput input;input.SuppressExternalCodecs=TRUE;Gdiplus::GdiplusStartup(&graphics,&input,nullptr);}
   ~View(){ClearFonts();DeleteObject(white);DeleteObject(card);if(worker)CloseHandle(worker);if(graphics)Gdiplus::GdiplusShutdown(graphics);}
   int D(int n)const{return MulDiv(n,int(dpi),96);}
-  bool NeedsDiagnostic()const{return page==3||configuration_failed||cleanup_result!=0;}
+  bool NeedsDiagnostic()const{return page==3||configuration_failed||cleanup_result!=0||machine_result==33;}
   RECT R(int l,int t,int r,int b)const{return {D(l),D(t),D(r),D(b)};}
   void ClearFonts(){for(auto font:{body,caption_font,headline,brand,strong})if(font)DeleteObject(font);}
 #include "installer_surface.hpp"
@@ -106,7 +113,18 @@ struct View {
   bool StartMachine(){
     diagnostic_phase=uninstall?InstallerPhase::uninstall:InstallerPhase::machine_install;
     auto exe=Self();std::wstring arguments=std::wstring(uninstall?L"--worker-uninstall ":L"--worker-install ")+L"\""+target.wstring()+L"\"";
-    if(!uninstall)arguments+=L" "+std::to_wstring(schema);
+    if(!uninstall){
+      arguments+=L" "+std::to_wstring(schema);
+      if(upgrade_broker.pid){
+        for(unsigned version=kBrokerVersion;version>=kFirstCompatibleBroker;--version){
+          const UpgradeBrokerObjects previous_objects{ObjectNameForVersion(L"Local\\Broker-",version),
+              ObjectNameForVersion(L"Local\\Stop-",version),ObjectNameForVersion(L"\\\\.\\pipe\\",version)};
+          if(StopCapturedUpgradeBroker(upgrade_broker,previous_install,Runtime(),previous_objects,1000)==S_OK){
+            old_broker_stopped=true;break;
+          }
+        }
+      }
+    }
     SHELLEXECUTEINFOW launch{sizeof(launch)};launch.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI;
     launch.hwnd=window;launch.lpVerb=L"runas";launch.lpFile=exe.c_str();launch.lpParameters=arguments.c_str();launch.nShow=SW_HIDE;
     if(!ShellExecuteExW(&launch))return false;
@@ -121,7 +139,7 @@ struct View {
     configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;
     if(!ValidInstallPath(target)){diagnostic_phase=InstallerPhase::destination;result=10;status=L"位置无效：请选择本地普通文件夹。";page=3;Refresh();return;}
     const auto root=UserDataRoot();
-    if(root.empty()||!PlainLocalPath(root)){Fail(ERROR_ACCESS_DENIED);return;}
+    if(root.empty()||!PlainLocalPath(root)){Fail(ERROR_CANT_ACCESS_FILE);return;}
     std::error_code error;std::filesystem::create_directories(root,error);
     if(error){Fail(ERROR_ACCESS_DENIED);return;}
     const DWORD locked=transaction.Acquire(root/L"setup.lock");if(locked){Fail(locked);return;}
@@ -144,6 +162,7 @@ struct View {
       if(environment.uac_setting==InstallerUac::disabled)return L"检测到 UAC 已关闭，无法取得普通用户环境。请恢复 Windows 用户账户控制后重试。";
       return L"未能取得普通用户环境。请查看诊断，并检查账户及“始终以管理员身份运行”设置。";
     }
+    if(result==ERROR_CANT_ACCESS_FILE)return L"无法使用 Windows 本地用户数据目录。言舟需要普通本地目录，暂不支持链接或重定向。";
     if(result==ERROR_ACCESS_DENIED||result==DWORD(E_ACCESSDENIED))return L"Windows 拒绝了访问，请检查当前账户与所选位置的权限。";
     if(result==ERROR_CANCELLED)return uninstall?L"已取消管理员授权，未执行卸载。":L"已取消管理员授权。词库准备内容将安全回退。";
     if(result==10)return L"目录已有文件，或不是有效的本地词库位置。";
@@ -164,6 +183,7 @@ struct View {
   }
   void Fail(DWORD code){
     result=code;status=FailureText();
+    if(!uninstall&&old_broker_stopped&&!previous_install.empty()){StartBroker(previous_install);old_broker_stopped=false;}
     // An incomplete machine rollback can still reference this data directory.
     if(data_prepared&&code!=31&&!uninstall){
       if(Spawn(Self(),L"--worker-cleanup-data \""+target.wstring()+L"\"",Stage::cleanup_data))return;
@@ -199,16 +219,19 @@ struct View {
             return WritePrivateProfileStringW(L"learning",L"enabled",L"0",ini.c_str())!=FALSE;
           });
           if((!paused||!storage.Clear())&&!cleanup_result)cleanup_result=ERROR_ACCESS_DENIED;
-          if(!cleanup_result)RemoveDirectoryW(storage.Directory().c_str());
+          if(!cleanup_result){RemoveDirectoryW(storage.Directory().c_str());learning_snapshot=false;}
         }
       }
-      else{clean(previous_install,false);if(!SameMachinePath(previous_data,previous_install))clean(previous_data,true);}
+      else{
+        if(!MachineRuntimeShape(previous_install)&&FAILED(ValidatePreviousCleanup(previous_install)))clean(previous_install,false);
+        if(!SameMachinePath(previous_data,previous_install))clean(previous_data,true);
+      }
       if(cleanup_result){
         if(uninstall){configuration_failed=true;result=cleanup_result;diagnostic_phase=InstallerPhase::cleanup;}
         else if(!configuration_failed)diagnostic_phase=InstallerPhase::cleanup;
       }
     }
-    status=machine_result==3010?L"旧版被占用的文件将稍后清理；不会自动重启。":machine_result==33?L"新版已安装；部分旧版本尚未完全移除，已保留相关文件。可查看诊断。":L"任务已完成。";
+    status=machine_result==3010?(uninstall?L"已卸载。已移出的占用文件将在下次重启时清理。":L"被占用的旧文件将在下次重启时清理。") :machine_result==33?(uninstall?L"已注销输入法。部分程序文件仍在使用，请查看诊断。":L"新版已安装。部分旧文件需检查，可查看诊断。"):L"任务已完成。";
     if(configuration_failed)status=uninstall?L"程序已卸载，部分用户文件或启动项未能清理。请查看诊断。":L"程序已安装，但当前用户配置未完成。请查看诊断；可打开设置检查方案。";
     else if(cleanup_result){status=L"新版已安装，部分旧文件正在使用或不可写，已保留。可查看诊断。";result=cleanup_result;}
     else result=machine_result;
@@ -236,7 +259,7 @@ struct View {
     if(code!=0){configuration_failed=true;result=code;if(finished==Stage::stop_legacy)diagnostic_phase=InstallerPhase::cleanup;}
     if(finished==Stage::enable_user){
       status=L"正在切换到新版引擎…";std::wstring stop=L"--stop-previous-brokers";
-      if(upgrade_broker.pid)stop+=L" "+std::to_wstring(upgrade_broker.pid)+L" "+std::to_wstring(upgrade_broker.created)+L" \""+previous_install.wstring()+L"\"";
+      if(upgrade_broker.pid&&!old_broker_stopped)stop+=L" "+std::to_wstring(upgrade_broker.pid)+L" "+std::to_wstring(upgrade_broker.created)+L" \""+previous_install.wstring()+L"\"";
       if(UserStep(L"YANVY-Setup.exe",stop,Stage::stop_legacy))return;
       configuration_failed=true;result=GetLastError();
     }
@@ -307,13 +330,14 @@ int InstallerUI(HINSTANCE instance,bool uninstall,bool preview,int show,DWORD st
   View view;view.instance=instance;view.uninstall=uninstall;view.preview=preview;
   if(uninstall){
     view.target=ModuleDir();
-    if(!preview)view.learning_root=UserDataRoot();
+    if(!preview){view.learning_root=UserDataRoot();view.uninstall_data=InstalledDataRoot(view.target);view.InspectLearning();}
   }
   else{
     if(ReadPreviousInstallation(view.previous_install,view.previous_data)==ERROR_SUCCESS&&!view.previous_install.empty()){
       view.schema=ReadSchemaPreference(PreferenceRoot(view.previous_install));
       PackageManifest manifest;const bool reusable=SameMachinePath(view.previous_install,view.Runtime())&&SUCCEEDED(ValidateMachineRuntime(view.previous_install))&&ValidInstallPath(view.previous_data)&&LoadPackageManifest(instance,manifest)&&InspectPackageDestination(view.previous_data,manifest,true)==PackageDestination::reusable;
       view.target=SelectExistingInstallData(view.target,view.previous_install,view.Runtime(),view.previous_data,reusable);}}
+  if(!startup_error&&!preview&&UserDataRoot().empty())startup_error=ERROR_CANT_ACCESS_FILE;
   if(startup_error){view.startup_blocked=true;view.page=3;view.result=startup_error;view.diagnostic_phase=InstallerPhase::startup;view.status=view.FailureText();}
   WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=Proc;wc.lpszClassName=L"YANVY.Setup.rc1";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   UINT dpi=FitSurfaceDpi(nullptr,GetDpiForSystem(),800,560);RECT rect{0,0,MulDiv(800,int(dpi),96),MulDiv(560,int(dpi),96)};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRectExForDpi(&rect,style,FALSE,0,dpi);
