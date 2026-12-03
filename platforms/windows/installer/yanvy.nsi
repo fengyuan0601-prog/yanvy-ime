@@ -51,6 +51,16 @@ Var RepairHadInstallation
 Var RepairHadSettings
 Var RepairHadUninstaller
 Var UninstallScratch
+; Run console helpers without creating an interactive console. QuickEdit in a
+; visible console can suspend a helper and block the install transaction.
+!macro RunBackground Command Result
+  nsExec::Exec `${Command}`
+  Pop ${Result}
+  ${If} ${Result} == "error"
+    StrCpy ${Result} 1
+    SetErrors
+  ${EndIf}
+!macroend
 !macro RemovePackageFile Path
   ${If} $UninstallScratch != ""
     Delete "${Path}"
@@ -153,7 +163,7 @@ Section "言舟 Windows 输入法"
       IfErrors repair_failed
     StrCpy $RepairBackupReady 1
     ClearErrors
-    ExecWait '"$INSTDIR\YANVY-Setup.exe" --repair-register --machine' $0
+    !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --repair-register --machine' $0
     IfErrors repair_failed
     ${If} $0 != 0
       Goto repair_failed
@@ -173,14 +183,14 @@ Section "言舟 Windows 输入法"
   ; Detect missing engine DLL/dependencies before the server loader starts.
   StrCpy $FailureCode 23
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --check-dependencies' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --check-dependencies' $0
   IfErrors rollback
   ${If} $0 != 0
     Goto rollback
   ${EndIf}
   ; Verify that the 32-bit loader can instantiate the packaged TSF component.
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Check-x86.exe" "$INSTDIR\YANVY-TSF-x86.dll"' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Check-x86.exe" "$INSTDIR\YANVY-TSF-x86.dll"' $0
   IfErrors rollback
   ${If} $0 != 0
     Goto rollback
@@ -188,7 +198,7 @@ Section "言舟 Windows 输入法"
   ; Warm the fixed data using synthetic input before system registration.
   StrCpy $FailureCode 22
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Server.exe" --check' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Server.exe" --check' $0
   IfErrors rollback
   ${If} $0 != 0
     StrCpy $FailureCode 26
@@ -225,11 +235,11 @@ Section "言舟 Windows 输入法"
   WriteUninstaller "$INSTDIR\Uninstall-core.exe"
   IfErrors rollback
   ; The legacy identity remains intact until every new-install step succeeds.
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --has-legacy-profile' $LegacyProfile
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --has-legacy-profile' $LegacyProfile
   StrCpy $FailureCode 30
   StrCpy $RegistrationAttempted 1
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --register --machine' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --register --machine' $0
   IfErrors rollback
   ${If} $0 != 0
     IfSilent +2
@@ -285,7 +295,7 @@ Section "言舟 Windows 输入法"
   Delete "$SMPROGRAMS\言舟 YANVY 开发测试\卸载.lnk"
   RMDir "$SMPROGRAMS\言舟 YANVY 开发测试"
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --retire-legacy --machine' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --retire-legacy --machine' $0
   ${If} ${Errors}
     StrCpy $CleanupWarning 1
   ${ElseIf} $0 != 0
@@ -297,7 +307,7 @@ Section "言舟 Windows 输入法"
     ; Failed retirement can leave a previous COM class pointing at its DLL.
     ; Preserve its whole runtime and repair tools until removal can succeed.
     ; Recheck the complete protected path before deleting old machine files.
-    ExecWait '"$INSTDIR\YANVY-Setup.exe" --validate-previous-cleanup "$PreviousDir"' $0
+    !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --validate-previous-cleanup "$PreviousDir"' $0
     ${If} ${Errors}
       StrCpy $0 1
     ${EndIf}
@@ -310,7 +320,7 @@ Section "言舟 Windows 输入法"
       FileClose $1
       StrCpy $2 $2 6
       StrCmp $2 "YANVY " 0 old_cleanup_unsafe
-      ExecWait '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$PreviousDir"'
+      !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$PreviousDir"' $0
       StrCpy $R9 $INSTDIR
       StrCpy $INSTDIR $PreviousDir
       !include "${STAGE}-uninstall.nsh"
@@ -351,7 +361,7 @@ Section "言舟 Windows 输入法"
   ; after the new installation is committed and old cleanup has finished,
   ; restore missing fixed entry points from this trusted settings executable.
   ClearErrors
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --restore-settings-entries --machine' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --restore-settings-entries --machine' $0
   ${If} ${Errors}
     StrCpy $CleanupWarning 1
   ${ElseIf} $0 != 0
@@ -378,7 +388,7 @@ Section "言舟 Windows 输入法"
     ${If} $RegistrationAttempted == 1
       StrCpy $RemovalFailed 0
       ClearErrors
-      ExecWait '"$INSTDIR\YANVY-Setup.exe" --unregister-current --machine' $0
+      !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --unregister-current --machine' $0
       ${If} ${Errors}
         StrCpy $RemovalFailed 1
       ${ElseIf} $0 != 0
@@ -395,7 +405,7 @@ Section "言舟 Windows 输入法"
             Goto rollback_incomplete
           ${EndIf}
         ${Else}
-          ExecWait '"$INSTDIR\YANVY-Setup.exe" --restore-registration --machine "$PreviousDir"' $0
+          !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --restore-registration --machine "$PreviousDir"' $0
           IfErrors rollback_incomplete
           ${If} $0 != 0
             Goto rollback_incomplete
@@ -528,7 +538,7 @@ Section "Uninstall"
   SetRegView 64
   SetShellVarContext all
   ; Unregister first. Do not remove files if Windows rejects the unregister.
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --unregister --machine' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --unregister --machine' $0
   IfErrors unregister_failed
   ${If} $0 != 0
     unregister_failed:
@@ -537,9 +547,9 @@ Section "Uninstall"
     MessageBox MB_OK|MB_ICONSTOP "Windows 未完成输入法注销，文件已保留。请先切换输入法、关闭使用言舟的应用后重试。"
     Abort
   ${EndIf}
-  ExecWait '"$INSTDIR\YANVY-Server.exe" --stop' $0
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Server.exe" --stop' $0
   Sleep 600
-  ExecWait '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$INSTDIR"'
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$INSTDIR"' $0
   ; Queue deletion only for retired names in the protected scratch directory.
   ReadEnvStr $UninstallScratch "TEMP"
   StrCpy $CleanupWarning 0

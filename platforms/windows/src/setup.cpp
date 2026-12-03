@@ -310,12 +310,22 @@ int wmain(int argc, wchar_t** argv) {
     if(SUCCEEDED(hr))hr = option==L"--retire-legacy"?RetireLegacy(true):Unregister(true,option==L"--unregister");
   }
   else if (option == L"--enable-user" && argc==2) hr=EnableUserProfile();
-  else if (option == L"--verify-current-broker" && argc==2) {
-    hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());
+  else if ((option == L"--verify-current-broker"||option == L"--activate-current-broker") && argc==2) {
+    const auto runtime=yanvy::ModuleDir();
+    const auto objects=yanvy::CurrentUpgradeBrokerObjects();
+    hr=yanvy::ValidateMachineRuntime(runtime);
     // This is the installer cold-start check. A fresh desktop may still be
     // loading the engine and dictionaries after the normal interactive budget.
     constexpr DWORD cold_start_timeout_ms = 45000;
-    if(SUCCEEDED(hr))hr=yanvy::VerifyCurrentUpgradeBroker(yanvy::ModuleDir(),yanvy::CurrentUpgradeBrokerObjects(),cold_start_timeout_ms);
+    if(SUCCEEDED(hr)&&option==L"--activate-current-broker"){
+      for(unsigned attempt=0;attempt!=3;++attempt){
+        hr=yanvy::StopSupersededUpgradeBroker(runtime,objects);
+        if(FAILED(hr))break;
+        yanvy::StartBroker(runtime);
+        hr=yanvy::VerifyCurrentUpgradeBroker(runtime,objects,cold_start_timeout_ms);
+        if(hr!=E_ACCESSDENIED)break;
+      }
+    }else if(SUCCEEDED(hr))hr=yanvy::VerifyCurrentUpgradeBroker(runtime,objects,cold_start_timeout_ms);
   }
   else if (option == L"--disable-user" && argc==2) {
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());
@@ -419,7 +429,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::cout << "result=0x" << std::hex << static_cast<unsigned long>(hr) << '\n';
   CoUninitialize();
-  if(option==L"--enable-user"||option==L"--verify-current-broker"||option==L"--stop-previous-brokers")
+  if(option==L"--enable-user"||option==L"--verify-current-broker"||option==L"--activate-current-broker"||option==L"--stop-previous-brokers")
     return SUCCEEDED(hr)?0:static_cast<int>(hr);
   return SUCCEEDED(hr) ? 0 : 1;
 }

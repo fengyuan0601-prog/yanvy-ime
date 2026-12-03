@@ -101,6 +101,33 @@ inline HRESULT StopCapturedUpgradeBroker(const UpgradeBrokerSnapshot& snapshot,c
 #endif
   return S_OK;
 }
+// An application can restart a superseded broker while the installer waits
+// for UAC. Identify the live pipe owner after machine registration commits.
+inline HRESULT StopSupersededUpgradeBroker(const std::filesystem::path& current,const UpgradeBrokerObjects& objects){
+  UpgradeHandle pipe(CreateFileW(objects.pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
+      OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
+  if(pipe.value==INVALID_HANDLE_VALUE){
+    const DWORD error=GetLastError();
+    return error==ERROR_FILE_NOT_FOUND||error==ERROR_PIPE_BUSY?S_FALSE:HRESULT_FROM_WIN32(error);
+  }
+  ULONG pid=0;
+  if(!GetNamedPipeServerProcessId(pipe.value,&pid))return HRESULT_FROM_WIN32(GetLastError());
+  CloseHandle(pipe.value);pipe.value=nullptr;
+  UpgradeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));
+  if(!process.value){
+    const DWORD error=GetLastError();
+    return error==ERROR_INVALID_PARAMETER?S_FALSE:HRESULT_FROM_WIN32(error);
+  }
+  wchar_t image[32768]{};DWORD size=DWORD(std::size(image));
+  if(!QueryFullProcessImageNameW(process.value,0,image,&size))return HRESULT_FROM_WIN32(GetLastError());
+  const std::filesystem::path executable(image),previous=executable.parent_path();
+  if(SameMachinePath(previous,current))return S_FALSE;
+  if(FAILED(ValidateMachineRuntime(previous))||!SameMachinePath(executable,previous/L"YANVY-Server.exe"))
+    return E_ACCESSDENIED;
+  const auto created=UpgradeProcessCreated(process.value);
+  if(!created)return E_FAIL;
+  return StopCapturedUpgradeBroker({pid,created},previous,current,objects);
+}
 inline HRESULT VerifyCurrentUpgradeBroker(const std::filesystem::path& current,const UpgradeBrokerObjects& objects,DWORD timeout=10000){
   const auto sid=UserSid();DWORD session=0;
   if(sid.empty()||!ProcessIdToSessionId(GetCurrentProcessId(),&session))return E_FAIL;

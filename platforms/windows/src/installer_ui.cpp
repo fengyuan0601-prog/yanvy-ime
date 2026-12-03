@@ -216,8 +216,8 @@ struct View {
     const bool runtime_trusted=uninstall||SUCCEEDED(ValidateMachineRuntime(Runtime()));
     if(!runtime_trusted)ConfigurationFailed(ERROR_ACCESS_DENIED,InstallerPhase::user_configuration);
     if(!uninstall&&runtime_trusted&&!broker_checked){
-      broker_checked=true;StartBroker(Runtime());status=L"正在确认新版引擎已启动…";
-      if(UserStep(L"YANVY-Setup.exe",L"--verify-current-broker",Stage::verify_broker))return;
+      broker_checked=true;status=L"正在确认新版引擎已启动…";
+      if(UserStep(L"YANVY-Setup.exe",L"--activate-current-broker",Stage::verify_broker))return;
       ConfigurationFailed(GetLastError(),InstallerPhase::broker_readiness);
     }
     if(!cleanup_done&&runtime_trusted&&MayCleanupPreviousInstallation(uninstall,configuration_failed,broker_checked)){
