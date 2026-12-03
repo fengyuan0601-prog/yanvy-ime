@@ -1,5 +1,5 @@
 {
-  "version": "0.2.2-rc.1",
-  "windows_version": "0.2.2.1",
-  "channel": "release-candidate"
+  "version": "0.2.2",
+  "windows_version": "0.2.2.2",
+  "channel": "stable"
 }

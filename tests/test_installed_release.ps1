@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory)][string]$Installer,
   [Parameter(Mandatory)][string]$Report,
   [switch]$Upgrade,
-  [ValidateSet('0.1.6','0.2.0','0.2.1-preview')][string]$UpgradeVersion='0.2.0'
+  [ValidateSet('0.1.6','0.2.0','0.2.1-preview','0.2.1')][string]$UpgradeVersion='0.2.0'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -112,8 +112,8 @@ function Test-MachineRegistration([string]$Id, [string]$Runtime) {
 }
 
 function Test-Installed([string]$Prefix, [string]$ExpectedVersion, [string]$DataRoot, [pscredential]$User) {
-  $runtime = if ($Prefix -eq 'old') { Join-Path $machine $ExpectedVersion } else { $currentRuntime }
-  $key = if ($Prefix -eq 'old' -and $UpgradeVersion -ne '0.2.1-preview') { $legacyUninstallKey } else { $uninstallKey }
+  $runtime = if ($Prefix -eq 'old') { $previousRuntime } else { $currentRuntime }
+  $key = if ($Prefix -eq 'old' -and $UpgradeVersion -in '0.1.6','0.2.0') { $legacyUninstallKey } else { $uninstallKey }
   $registration = Get-ItemProperty -LiteralPath $key
   if ($registration.DisplayVersion -ne $ExpectedVersion -or $registration.InstallLocation -ne $runtime) {
     throw "$Prefix registered the wrong runtime"
@@ -170,12 +170,14 @@ try {
     Invoke-WebRequest -Uri "https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v$UpgradeVersion/YANVY-$oldVersion-windows-x64-setup.exe" -OutFile $oldSetup
     $digest = switch ($UpgradeVersion) {
       '0.2.1-preview' { 'dab1a95a1402544622bd424890120c8d4e53a0b4a1a9595845101e6e5c521e79' }
+      '0.2.1' { 'cdca9c6fa6d003b4359cb1b899ddc82ad63575ca22346b9455defe7ef48bf1a0' }
       '0.2.0' { '07226618622f6ff07df5c7dd50ea1c67a5904a2f8f7e35db81a2d495640ace9a' }
       '0.1.6' { 'ad443461d702ffa066ed35ce39ff2925304b819524b4e13aa3a19fbbb3b01df1' }
     }
     if ((Get-FileHash -LiteralPath $oldSetup).Hash -ne $digest) {
       throw 'Prior installer does not match the published digest'
     }
+    $previousRuntime = Join-Path $machine $(if ($UpgradeVersion -eq '0.2.1') { '0.2.1-build.0.2.1.7' } else { $oldVersion })
     $previousData = Join-Path $writable "old dictionary\$UpgradeVersion"
     $oldArgument = '"' + $previousData + '"'
     Invoke-Checked -Name 'old-prepare' -File $oldSetup -Arguments @('--worker-prepare-data',$oldArgument) -User $credential
@@ -196,7 +198,7 @@ try {
   Test-Installed 'new' $version $chosen $credential
   if ($Upgrade) {
     if ($UpgradeVersion -eq '0.1.6') { Test-MachineRegistration $oldId '' }
-    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $machine "$oldVersion\YANVY-TSF.dll"))) {
+    if (!(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $previousRuntime 'YANVY-TSF.dll'))) {
       throw 'Upgrade did not retire the unlocked old runtime or preserve the unrelated file'
     }
   }
