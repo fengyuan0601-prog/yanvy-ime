@@ -10,9 +10,11 @@
 
 0.2.1 已完成功能封版。此后保持轻量维护，处理缺陷、安全与兼容性更新。封版审计范围见 [封版审计处置](docs/FINAL-AUDIT-0.2.1.md)。
 
-**Windows 11 x64 正式版 0.2.1**
+**Windows 11 x64 正式版 0.2.2**
 
-[下载 0.2.1 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.1/YANVY-0.2.1-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.1)
+[下载 0.2.2 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.2/YANVY-0.2.2-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.2)
+
+0.2.2 在设置中加入本地词句总览和原位编辑。保存后保留搜索、筛选和列表位置，词句继续在本机加密保存。
 
 0.2.0 支持本地词频、整句记忆和手动短语。应用确认上屏后才学习词句，默认关闭，数据在本机加密保存。使用方法及范围见 [本地词句学习](docs/LOCAL-LEARNING.md)。
 
@@ -29,11 +31,11 @@
 | 原生 C++ / librime 核心 | 已实现；当前 Linux 构建 42 项集成检查通过 |
 | 五笔86、全拼与三种双拼候选、提交 | 已实现；本轮 Windows 核心 68 PASS、1 SKIP，原始 Linux 报告另行保留 |
 | 默认不学习与配置保护 | 本轮功能与反例检查通过；原两项绕过及相邻缓存入口已独立复核 |
-| Windows 系统输入法 / 安装包 | 0.2.1 正式版已发布。CI 通过全新安装、从 0.2.0 及 0.2.1 公开预发行升级 |
+| Windows 系统输入法 / 安装包 | 0.2.2 正式版已发布。CI 通过全新安装、同包修复，以及从 0.2.0、0.2.1 正式版和 0.2.1 公开预发行升级 |
 | Android / iOS 原生键盘 | 后续阶段 |
 | 本地词频、词句记忆、手动短语 | 0.2.0 支持，默认关闭，见本地学习说明 |
 | 九宫格、成熟整句纠错 | 后续阶段，不属于当前核心已验证功能 |
-| GitHub 官方仓库 | 已公开 [fengyuan0601-prog/yanvy-ime](https://github.com/fengyuan0601-prog/yanvy-ime)，[0.2.1 正式发行](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.1) |
+| GitHub 官方仓库 | 已公开 [fengyuan0601-prog/yanvy-ime](https://github.com/fengyuan0601-prog/yanvy-ime)，[0.2.2 正式发行](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.2) |
 
 远程源码以官方仓库 `main` 的实际内容为准；CI 结果以 [GitHub Actions](https://github.com/fengyuan0601-prog/yanvy-ime/actions) 的实际运行记录为准。上面的42项来自原始 Linux 报告；GitHub Linux/Windows CI 的通过记录和实际边界另见发布与 Windows 接续记录。
 
