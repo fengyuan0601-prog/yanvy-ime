@@ -23,6 +23,10 @@ struct LearnedPhrase {
   bool manual=false;
   std::string code,text;
 };
+inline bool SamePhrase(const LearnedPhrase& a,const LearnedPhrase& b) {
+  return a.schema==b.schema&&a.code==b.code&&a.text==b.text;
+}
+enum class PhraseEditResult { saved, invalid, missing, duplicate, unavailable };
 // Data only. Never passed to Rime's configuration, scripts or user dictionary.
 // The single encrypted snapshot contains no chronological input/keystroke log.
 class LocalLearning {
@@ -50,6 +54,36 @@ class LocalLearning {
     return manual||han>=2;
   }
   std::vector<LearnedPhrase> Entries() {Refresh();return entries_;}
+  // The writer replaces the immutable snapshot atomically. The settings
+  // overview can open it directly without waiting on the input engine.
+  std::vector<LearnedPhrase> ReadForManagement() {
+    // Return an independent snapshot while keeping this reader's cache valid.
+    Load();return entries_;
+  }
+  PhraseEditResult Edit(const LearnedPhrase& original,const LearnedPhrase& replacement) {
+    if(replacement.schema>=ime::kSchemaCount||!Code(replacement.code)||
+        !Text(replacement.text,original.manual))return PhraseEditResult::invalid;
+    const bool trigger_changed=original.schema!=replacement.schema||original.code!=replacement.code;
+    if(trigger_changed&&replacement.schema==0&&(replacement.code.size()>4||
+        replacement.code.find_first_not_of("abcdefghijklmnopqrstuvwxyz")!=std::string::npos))
+      return PhraseEditResult::invalid;
+    try {
+      Guard lock(root_);Load();
+      auto it=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return SamePhrase(e,original);});
+      if(it==entries_.end()||it->manual!=original.manual)return PhraseEditResult::missing;
+      if(SamePhrase(*it,replacement))return PhraseEditResult::saved;
+      if(std::any_of(entries_.begin(),entries_.end(),[&](const auto& e){return SamePhrase(e,replacement);}))
+        return PhraseEditResult::duplicate;
+      it->schema=replacement.schema;it->code=replacement.code;it->text=replacement.text;
+      Save();return PhraseEditResult::saved;
+    }catch(...){loaded_=false;entries_.clear();return PhraseEditResult::unavailable;}
+  }
+#ifdef YANVY_SETTINGS_PREVIEW_DATA
+  bool SeedPreview(std::vector<LearnedPhrase> values) {
+    return Transaction([&]{if(!entries_.empty())throw std::runtime_error("Preview is not empty.");
+      entries_=std::move(values);});
+  }
+#endif
   std::vector<LearnedPhrase> Suggest(uint32_t schema,const std::string& code) {
     Refresh();std::vector<LearnedPhrase> found;
     for(const auto& e:entries_)if(e.schema==schema&&e.code==code)found.push_back(e);

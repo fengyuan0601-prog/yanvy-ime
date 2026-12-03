@@ -8,11 +8,18 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include <imm.h>
+#include <array>
+#include <chrono>
+#include <future>
+#include <optional>
+#include <fstream>
 
 namespace yanvy {
 namespace {
 enum {NavInput=101,NavAppearance,NavLearning,NavAbout,SaveButton,ResetButton,HelpButton,FontBox=112,ThemeBox,
-  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases};
+  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases,
+  PhraseSearch=150,PhraseFilter,PhraseSort,PhrasePanel,PhraseSchemaLabel,PhraseSchema,PhraseCodeLabel,
+  PhraseCode,PhraseTextLabel,PhraseText,PhraseFeedback,PhraseCancel,PhraseAction};
 struct Preferences {
   Appearance display;uint32_t schema=1,pinyin=1,double_schema=2;
   bool learning=false;
@@ -76,12 +83,71 @@ int PhrasePreview(HINSTANCE instance){
   PhraseDialog dialog{instance,nullptr};dialog.root=root;bool added=dialog.Show();CoUninitialize();return added?0:1;
 }
 #endif
-int PreferencesUI(HINSTANCE instance,int show,const std::filesystem::path& preview_root){
+int PreferencesUI(HINSTANCE instance,int show,const std::filesystem::path& preview_root,bool demonstration,bool exercise){
   auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(initialized))return 1;SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);INITCOMMONCONTROLSEX common{sizeof(common),ICC_STANDARD_CLASSES|ICC_LISTVIEW_CLASSES};InitCommonControlsEx(&common);
   if(preview_root.empty())MigrateLegacyUserData(UserDataRoot());
   View v;v.instance=instance;v.preview_root=preview_root;WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=Proc;wc.lpszClassName=L"YANVY.Settings.rc1";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   UINT dpi=FitSurfaceDpi(nullptr,GetDpiForSystem(),860,620);RECT rect{0,0,MulDiv(860,int(dpi),96),MulDiv(620,int(dpi),96)};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRectExForDpi(&rect,style,FALSE,0,dpi);
-  auto window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"言舟 · 设置",style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,instance,&v);if(!window){CoUninitialize();return 1;}ImmAssociateContextEx(window,nullptr,IACE_CHILDREN);ImmAssociateContextEx(window,nullptr,0);CenterSurface(window);ShowWindow(window,show);MSG message;while(GetMessageW(&message,nullptr,0,0)>0){if(message.message==WM_KEYDOWN&&message.wParam>='1'&&message.wParam<='4'&&(GetKeyState(VK_CONTROL)&0x8000)){SendMessageW(window,WM_COMMAND,NavInput+message.wParam-'1',0);continue;}if(message.message==WM_KEYDOWN&&message.wParam=='S'&&(GetKeyState(VK_CONTROL)&0x8000)&&IsWindowEnabled(v.save)&&v.page!=3){SendMessageW(window,WM_COMMAND,SaveButton,0);continue;}if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}}CoUninitialize();return 0;
+  const auto title=preview_root.empty()?L"言舟 · 设置":L"言舟 · 设置（隔离词库）";
+  auto window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,title,style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,instance,&v);
+  if(!window){CoUninitialize();return 1;}
+  ImmAssociateContextEx(window,nullptr,IACE_CHILDREN);ImmAssociateContextEx(window,nullptr,0);
+  ImmAssociateContextEx(v.phrase_search,nullptr,IACE_DEFAULT);
+  ImmAssociateContextEx(v.edit_text,nullptr,IACE_DEFAULT);
+  CenterSurface(window);
+  if(demonstration&&!preview_root.empty()){
+    SendMessageW(window,WM_COMMAND,NavLearning,0);
+    SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+  }
+  ShowWindow(window,show);
+#ifdef YANVY_SETTINGS_PREVIEW_DATA
+  if(exercise&&!preview_root.empty()){
+    std::ofstream(preview_root/L"native-phrase-flow-progress.txt")<<"start\n";
+    v.exercise_timer=SetTimer(nullptr,0,1100,nullptr);
+  }
+#else
+  (void)exercise;
+#endif
+  MSG message;
+  while(GetMessageW(&message,nullptr,0,0)>0){
+#ifdef YANVY_SETTINGS_PREVIEW_DATA
+    if(v.exercise_timer&&message.message==WM_TIMER&&!message.hwnd&&message.wParam==v.exercise_timer){
+      v.ExercisePhraseFlow();continue;
+    }
+#endif
+    if(message.message==WM_KEYDOWN){
+      const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
+      const auto key=message.wParam;
+      if(key>='1'&&key<='4'&&ctrl){SendMessageW(window,WM_COMMAND,NavInput+key-'1',0);continue;}
+      if(v.page==2){
+        if(ctrl&&key=='F'&&!v.editing){SetFocus(v.phrase_search);SendMessageW(v.phrase_search,EM_SETSEL,0,-1);continue;}
+        if(ctrl&&key=='S'&&v.editing){v.SavePhrase();continue;}
+        if(key==VK_ESCAPE&&v.expanded&&!v.saving_phrase&&
+            !SendMessageW(v.edit_schema,CB_GETDROPPEDSTATE,0,0)){
+          v.CloseDetail(true);v.Sync();continue;
+        }
+        if(message.hwnd==v.phrase_list){
+          int row=ListView_GetNextItem(v.phrase_list,-1,LVNI_FOCUSED);
+          if(key==VK_RETURN||key==VK_SPACE){v.OpenDetail(row<0?0:row,true);continue;}
+          if(v.detail_index>=0&&(key==VK_UP||key==VK_DOWN)){
+            const int next=row+(key==VK_UP?-1:1);
+            if(next>v.detail_index&&next<=v.detail_index+v.DetailRows){
+              const int target=key==VK_UP?v.detail_index:v.detail_index+v.DetailRows+1;
+              if(target<ListView_GetItemCount(v.phrase_list)){
+                ListView_SetItemState(v.phrase_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);
+                ListView_SetItemState(v.phrase_list,target,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);
+                ListView_EnsureVisible(v.phrase_list,target,FALSE);
+              }
+              continue;
+            }
+          }
+        }
+      }
+      if(key=='S'&&ctrl&&IsWindowEnabled(v.save)&&v.page!=3){SendMessageW(window,WM_COMMAND,SaveButton,0);continue;}
+    }
+    if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}
+  }
+  CoUninitialize();return 0;
 }
 #ifdef YANVY_PREFERENCES_FIXTURE
 int PreferencesFixture(const std::filesystem::path& directory){
@@ -113,6 +179,27 @@ int PreferencesFixture(const std::filesystem::path& directory){
   value.learning=false;if(!SavePreferences(ini,value,false,LearningWrite::only)||LearningEnabled(directory)||
       LearningRevision(directory)==learning_revision||ReadSchemaPreference(directory)!=2)return 19;
   value.learning=true;if(!SavePreferences(ini,value,true,LearningWrite::preserve)||LearningEnabled(directory))return 20;
+  LocalLearning learning(directory);
+  if(!learning.Remember(1,"huiyi",Utf8(L"会议纪要已整理"),true)||
+      !learning.Remember(1,"shijian",Utf8(L"会议时间待确认"),true))return 21;
+  auto rows=learning.ReadForManagement();
+  auto old=rows.at(0),updated=old;
+  updated.text=Utf8(L"纪要已核对");
+  if(learning.Edit(old,rows.at(1))!=PhraseEditResult::duplicate||
+      learning.Edit(old,updated)!=PhraseEditResult::saved)return 22;
+  rows=LocalLearning(directory).ReadForManagement();
+  if(rows.size()!=2||!SamePhrase(rows.at(0),updated)||rows.at(0).count!=old.count||
+      rows.at(0).order!=old.order||rows.at(0).manual!=old.manual||
+      learning.Edit(old,updated)!=PhraseEditResult::missing)return 23;
+  HANDLE occupied=CreateFileW(learning.File().c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  if(occupied==INVALID_HANDLE_VALUE)return 24;
+  auto retry=updated;retry.text=Utf8(L"纪要已复核");
+  const auto failed=learning.Edit(updated,retry);
+  CloseHandle(occupied);
+  if(failed!=PhraseEditResult::unavailable||
+      !SamePhrase(learning.ReadForManagement().at(0),updated)||
+      learning.Edit(updated,retry)!=PhraseEditResult::saved||
+      !SamePhrase(LocalLearning(directory).ReadForManagement().at(0),retry))return 25;
   return 0;
 }
 #endif

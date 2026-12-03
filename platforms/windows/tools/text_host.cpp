@@ -7,6 +7,7 @@
 #include <richedit.h>
 #include <ole2.h>
 #include <msctf.h>
+#include <inputscope.h>
 #include <wrl/client.h>
 #include "ids.hpp"
 #include "msctf_compat.hpp"
@@ -24,6 +25,7 @@ constexpr wchar_t expected[]=L"你好abc中国";
 HWND editor=nullptr,status=nullptr,save=nullptr,instructions=nullptr,diagnostics=nullptr;
 HFONT font=nullptr;
 std::filesystem::path output;
+bool require_edited_phrase=false,declared_scope=false;
 template<class Function>Function ResolveExport(HMODULE module,const char* name) {
   auto symbol=GetProcAddress(module,name);Function function=nullptr;
   static_assert(sizeof(function)==sizeof(symbol));std::memcpy(&function,&symbol,sizeof(function));return function;
@@ -188,12 +190,18 @@ void CheckDailyInput(HWND window) {
   auto stroke = [&](UINT key, bool ctrl=false, bool shift=false) {
     const bool handled = local_state->Stroke(key,ctrl,shift);
     pump();
+    if(require_edited_phrase){
+      // Exercise the ordinary edit-session idle boundary between key strokes.
+      Sleep(25);
+      pump();
+    }
     return handled;
   };
   auto text = [&](std::wstring_view keys) { for (auto key : keys) stroke(UINT(key)); };
   bool open=false;
   const bool focus = GetFocus() == editor;
   bool ok = check(focus, "native RichEdit focused");
+  if(require_edited_phrase)ok &= check(declared_scope,"explicit text scope applied to RichEdit");
   if (focus) {
     if (SUCCEEDED(local_state->Mode(open)) && !open) stroke(VK_SPACE,true);
     ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "Chinese mode selected through real TSF");
@@ -204,7 +212,9 @@ void CheckDailyInput(HWND window) {
     // The test data has an encrypted first candidate for the same code.
     // Unattested host fields must still receive the complete built-in phrase.
     const bool fallback = counts.scope_unavailable || counts.scope_restricted || counts.scope_deferred;
-    ok &= check(chose_first && (fallback ? first==L"你好" : counts.scope_ordinary && first==L"您好"),
+    ok &= check(chose_first && (require_edited_phrase ? first==L"您好" :
+                    fallback ? first==L"你好" : counts.scope_ordinary && first==L"您好"),
+                require_edited_phrase ? "edited personal phrase commits in RichEdit" :
                 fallback ? "unknown scope commits the built-in phrase without personal candidates"
                          : "verified scope commits the stored personal phrase");
     stroke(VK_SPACE,true);
@@ -227,6 +237,7 @@ void CheckDailyInput(HWND window) {
                 "shifted number-row exclamation uses Chinese punctuation");
   }
   self_test_result = ok ? 0 : 6;
+  if(require_edited_phrase)report<<(ok?"RESULT PASS":"RESULT FAIL")<<'\n';
   SetWindowTextW(status, ok ? L"已通过合成输入验证。" : L"合成输入验证有失败项。");
   // Keep this running window available for an up-to-date inspection.
   SetWindowTextW(window,L"YANVY 原生输入验收结果 · 合成文本专用");
@@ -286,6 +297,11 @@ LRESULT CALLBACK WindowProc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
       SendMessageW(editor,EM_SETTEXTMODE,TM_PLAINTEXT,0);
       // Enable the standard RichEdit TSF integration, without an IME API shim.
       SendMessageW(editor,EM_SETEDITSTYLE,SES_USECTF,SES_USECTF);
+      if(require_edited_phrase){
+        using SetScope=HRESULT(WINAPI*)(HWND,InputScope);
+        auto set_scope=ResolveExport<SetScope>(GetModuleHandleW(L"msctf.dll"),"SetInputScope");
+        declared_scope=set_scope&&SUCCEEDED(set_scope(editor,IS_TEXT));
+      }
       SendMessageW(editor,EM_EXLIMITTEXT,0,256);
       SetTimer(window,1,500,nullptr);
       return 0;
@@ -312,12 +328,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     else if(flag==L"--namespace"&&name_space.empty())name_space=args[i+1];
     else if(flag==L"--user-root"&&user_root.empty())user_root=args[i+1];
     else if(flag==L"--self-test"&&std::wstring(args[i+1])==L"1")self_test=true;
+    else if(flag==L"--edited-phrase"&&std::wstring(args[i+1])==L"1")require_edited_phrase=true;
     else {valid=false;break;}
   }
   LocalFree(args);
   if(!valid||!output.is_absolute()||output.lexically_normal()!=output||output.filename().empty())return 2;
   if(local_tip.empty()!=user_root.empty()||local_tip.empty()!=name_space.empty())return 2;
   if(self_test&&(local_tip.empty()||std::filesystem::exists(output)))return 2;
+  if(require_edited_phrase&&!self_test)return 2;
   if(FAILED(OleInitialize(nullptr)))return 3;
   int result=5;
   {
@@ -347,7 +365,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
   HWND window=CreateWindowW(klass.lpszClassName,title,WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,860,580,nullptr,nullptr,instance,nullptr);
   result=5;
   if(window) {
-    ShowWindow(window,show);UpdateWindow(window);SetFocus(editor);
+    ShowWindow(window,show);UpdateWindow(window);
+    if(require_edited_phrase)SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
+    SetFocus(editor);
     if(self_test)PostMessageW(window,self_test_message,0,0);
     MSG message{};
     while((result=int(GetMessageW(&message,nullptr,0,0)))>0){TranslateMessage(&message);DispatchMessageW(&message);}
