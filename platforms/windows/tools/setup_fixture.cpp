@@ -12,6 +12,10 @@ int wmain(int argc,wchar_t** argv){
     int result=0;std::ifstream(root/L"x86-check-result.txt")>>result;return result;
   }
   std::wstring option=argc>1?argv[1]:L"";std::string category;
+  if(option==L"--check"){
+    const auto console=GetConsoleWindow();
+    if(console&&IsWindowVisible(console))return 90;
+  }
   if(option==L"--check-dependencies"){
     auto probe=root/L"real-dependency-probe.exe";
     if(!std::filesystem::exists(probe))return 0;

@@ -51,15 +51,47 @@ Var RepairHadInstallation
 Var RepairHadSettings
 Var RepairHadUninstaller
 Var UninstallScratch
-; Run console helpers without creating an interactive console. QuickEdit in a
-; visible console can suspend a helper and block the install transaction.
+; A hidden Win32 launch preserves the complete DWORD exit status, including
+; Windows exception codes. The bundled NSIS System plug-in here is x86.
 !macro RunBackground Command Result
-  nsExec::Exec `${Command}`
-  Pop ${Result}
-  ${If} ${Result} == "error"
-    StrCpy ${Result} 1
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R0 `${Command}`
+  System::Call '*(i 68,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0)p.r11'
+  System::Call '*(i 0,i 0,i 0,i 0)p.r12'
+  StrCpy $R5 0
+  StrCpy ${Result} 1
+  ${If} $R1 != 0
+  ${AndIf} $R2 != 0
+    System::Call 'kernel32::CreateProcessW(p 0,w r10,p 0,p 0,i 0,i 0x08000000,p 0,p 0,p r11,p r12)i.r15'
+    ${If} $R5 != 0
+      System::Call '*$R2(p.r13,p.r14)'
+      System::Call 'kernel32::CloseHandle(p r14)'
+      System::Call 'kernel32::WaitForSingleObject(p r13,i -1)i.r15'
+      ${If} $R5 == 0
+        System::Call 'kernel32::GetExitCodeProcess(p r13,*i .s)i.r15'
+        Pop ${Result}
+      ${Else}
+        StrCpy $R5 0
+      ${EndIf}
+      System::Call 'kernel32::CloseHandle(p r13)'
+    ${EndIf}
+  ${EndIf}
+  System::Free $R2
+  System::Free $R1
+  ${If} $R5 == 0
     SetErrors
   ${EndIf}
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
 !macroend
 !macro RemovePackageFile Path
   ${If} $UninstallScratch != ""
