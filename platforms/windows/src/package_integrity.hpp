@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -78,6 +79,34 @@ inline bool PackagePathWithoutReparse(const std::filesystem::path& path) {
   }
   return true;
 }
+// The public installer runs from a download folder and starts an elevated
+// copy of itself. bcrypt.dll is not a KnownDLL, so it is never imported:
+// it is loaded only from System32 and resolved here.
+struct SystemHash {
+  using Open=NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE*,LPCWSTR,LPCWSTR,ULONG);
+  using Close=NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE,ULONG);
+  using Create=NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE,BCRYPT_HASH_HANDLE*,PUCHAR,ULONG,PUCHAR,ULONG,ULONG);
+  using Data=NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+  using Finish=NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+  using Destroy=NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE);
+  Open open=nullptr;Close close=nullptr;Create create=nullptr;Data data=nullptr;Finish finish=nullptr;Destroy destroy=nullptr;
+  template<class T> static T Resolve(HMODULE module,const char* name){
+    const FARPROC address=module?GetProcAddress(module,name):nullptr;T result=nullptr;
+    static_assert(sizeof(result)==sizeof(address));std::memcpy(&result,&address,sizeof(result));return result;
+  }
+  static const SystemHash& Get(){
+    static const SystemHash api=[]{
+      SystemHash value;
+      const HMODULE module=LoadLibraryExW(L"bcrypt.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+      value.open=Resolve<Open>(module,"BCryptOpenAlgorithmProvider");value.close=Resolve<Close>(module,"BCryptCloseAlgorithmProvider");
+      value.create=Resolve<Create>(module,"BCryptCreateHash");value.data=Resolve<Data>(module,"BCryptHashData");
+      value.finish=Resolve<Finish>(module,"BCryptFinishHash");value.destroy=Resolve<Destroy>(module,"BCryptDestroyHash");
+      return value;
+    }();
+    return api;
+  }
+  bool Ready()const{return open&&close&&create&&data&&finish&&destroy;}
+};
 inline bool PackageFileDigest(const std::filesystem::path& path,std::array<unsigned char,32>& digest) {
   if(!PackagePathWithoutReparse(path))return false;
   HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
@@ -85,12 +114,13 @@ inline bool PackageFileDigest(const std::filesystem::path& path,std::array<unsig
   struct CloseFile{HANDLE value;~CloseFile(){CloseHandle(value);}} close{file};
   BY_HANDLE_FILE_INFORMATION info{};
   if(!GetFileInformationByHandle(file,&info)||info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))return false;
+  const auto& api=SystemHash::Get();if(!api.Ready())return false;
   BCRYPT_ALG_HANDLE algorithm=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;
-  struct CloseHash{BCRYPT_ALG_HANDLE& algorithm;BCRYPT_HASH_HANDLE& hash;~CloseHash(){if(hash)BCryptDestroyHash(hash);if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);}} cleanup{algorithm,hash};
-  if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0||BCryptCreateHash(algorithm,&hash,nullptr,0,nullptr,0,0)<0)return false;
+  struct CloseHash{const SystemHash& api;BCRYPT_ALG_HANDLE& algorithm;BCRYPT_HASH_HANDLE& hash;~CloseHash(){if(hash)api.destroy(hash);if(algorithm)api.close(algorithm,0);}} cleanup{api,algorithm,hash};
+  if(api.open(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0||api.create(algorithm,&hash,nullptr,0,nullptr,0,0)<0)return false;
   std::array<unsigned char,65536> buffer{};DWORD count=0;
-  do{if(!ReadFile(file,buffer.data(),DWORD(buffer.size()),&count,nullptr))return false;if(count&&BCryptHashData(hash,buffer.data(),count,0)<0)return false;}while(count);
-  return BCryptFinishHash(hash,digest.data(),DWORD(digest.size()),0)>=0;
+  do{if(!ReadFile(file,buffer.data(),DWORD(buffer.size()),&count,nullptr))return false;if(count&&api.data(hash,buffer.data(),count,0)<0)return false;}while(count);
+  return api.finish(hash,digest.data(),DWORD(digest.size()),0)>=0;
 }
 inline bool PackageDataInputsExact(const std::filesystem::path& root,const PackageManifest& manifest) {
   // The ordinary-user payload has no generated caches. Extra input files or

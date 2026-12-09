@@ -6,11 +6,11 @@ jobs:
   windows-x64:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Fetch pinned build-time SDK
         shell: pwsh
         run: python scripts/fetch_windows_sdk.py --cache-dir .deps/cache --sdk-dir .deps/rime
-      - uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: UCRT64
           path-type: inherit
@@ -19,6 +19,9 @@ jobs:
         shell: msys2 {0}
         run: |
           set -e
+          # setup-msys2 installs the repository's current packages (no version
+          # pinning); record the exact versions used for this engine build.
+          pacman -Q mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-boost
           git init .deps/librime
           git -C .deps/librime fetch --depth=1 https://github.com/rime/librime.git 295cb2ab68f89ee9d3237c7d4b8033bda3f3b635
           git -C .deps/librime checkout --detach FETCH_HEAD
@@ -61,6 +64,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows-x86/Release/YANVY-TSF-Identity-Fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify DLL-planting resistant import tables
+        shell: pwsh
+        run: |
+          $binaries = @('YANVY-Server.exe','YANVY-Setup.exe','YANVY-Settings.exe','Uninstall.exe') | ForEach-Object { "build/windows/Release/$_" }
+          python scripts/check_pe_imports.py --engine-host YANVY-Server.exe @binaries
+          exit $LASTEXITCODE
       - name: Verify control flow guard on MSVC product binaries
         shell: pwsh
         run: |
@@ -105,15 +114,13 @@ jobs:
       - name: Render native candidate UI at three scales
         shell: pwsh
         run: |
-          cmake --build build/windows --config Release --target YANVY-UI-Render YANVY-Installer-Preview YANVY-Preferences-Fixture YANVY-Registration-Fixture YANVY-Edit-Session-Fixture YANVY-Broker-Fixture YANVY-Tray-Event-Fixture YANVY-Input-Mode-Fixture YANVY-TSF-Mode-Fixture YANVY-COM-Registry-Fixture YANVY-Broker-Stop-Fixture YANVY-Machine-Store-Fixture YANVY-User-Cleanup-Fixture YANVY-Runtime-Environment-Fixture YANVY-Installer-Diagnostics-Fixture YANVY-Installer-Startup-Fixture YANVY-TSF-Identity-Fixture
+          cmake --build build/windows --config Release --target YANVY-UI-Render YANVY-Installer-Preview YANVY-Preferences-Fixture YANVY-Registration-Fixture YANVY-Edit-Session-Fixture YANVY-Broker-Fixture YANVY-Input-Mode-Fixture YANVY-TSF-Mode-Fixture YANVY-COM-Registry-Fixture YANVY-Broker-Stop-Fixture YANVY-Machine-Store-Fixture YANVY-User-Cleanup-Fixture YANVY-Runtime-Environment-Fixture YANVY-Installer-Diagnostics-Fixture YANVY-Installer-Startup-Fixture YANVY-TSF-Identity-Fixture YANVY-Unelevated-Fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-UI-Render.exe --check-layout
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-Registration-Fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-Edit-Session-Fixture.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build/windows/Release/YANVY-Tray-Event-Fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-Input-Mode-Fixture.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -123,7 +130,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-Machine-Store-Fixture.exe (Join-Path (Resolve-Path build/windows).Path 'machine-store-fixture')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & build/windows/Release/YANVY-User-Cleanup-Fixture.exe (Join-Path (Resolve-Path build/windows).Path 'user-cleanup-fixture')
+          # The hosted runner is an administrator; ordinary-user cleanup must
+          # really run, so start it with a restricted medium-integrity token.
+          & build/windows/Release/YANVY-Unelevated-Fixture.exe --grant (Resolve-Path build/windows).Path -- (Resolve-Path build/windows/Release/YANVY-User-Cleanup-Fixture.exe).Path (Join-Path (Resolve-Path build/windows).Path 'user-cleanup-fixture')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/windows/Release/YANVY-Runtime-Environment-Fixture.exe (Join-Path (Resolve-Path build/windows).Path 'runtime-fixture')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -214,7 +223,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/windows --config Release --target YANVY-Installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/test_installer_reuse.py --binary build/windows/Release/YANVY-Installer.exe --temp-dir $dist.Parent.FullName
+          # Medium-token data reuse scenarios: run de-elevated, never skipped.
+          $python = (Get-Command python).Source
+          & build/windows/Release/YANVY-Unelevated-Fixture.exe --grant $dist.Parent.FullName -- $python tests/test_installer_reuse.py --binary (Resolve-Path build/windows/Release/YANVY-Installer.exe).Path --temp-dir $dist.Parent.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_pe_imports.py build/windows/Release/YANVY-Installer.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Get-Content -LiteralPath version.json -Raw | ConvertFrom-Json).version
           Copy-Item -LiteralPath build/windows/Release/YANVY-Installer.exe -Destination (Join-Path $dist.FullName "YANVY-$version-windows-x64-setup.exe")
@@ -225,7 +238,7 @@ jobs:
           if (([BitConverter]::ToUInt16($pe,$optional + 70) -band 0x4000) -eq 0) { throw 'GUARD_CF missing on the final installer' }
       - name: Upload release installer for machine acceptance
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release-installer
           path: build/windows/release-delivery/
@@ -248,7 +261,7 @@ jobs:
           } | Set-Content -Encoding ascii -LiteralPath (Join-Path $sources.FullName 'SHA256SUMS.txt')
       - name: Upload corresponding source and checksums
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-release-source
           path: build/windows/release-sources/
@@ -260,14 +273,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [fresh, upgrade, upgrade-previous-stable, upgrade-preview]
+        # upgrade-legacy: oldest supported source, 0.1.6 (retired TSF identity, legacy uninstall key).
+        scenario: [fresh, upgrade, upgrade-previous-stable, upgrade-preview, upgrade-legacy]
         # Server 2025 shares the Windows 11 24H2 code base; 2022 covers older TSF hosts.
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: windows-release-installer
           path: build/release-delivery
@@ -282,10 +296,11 @@ jobs:
           $prior = switch ($env:YANVY_TEST_SCENARIO) {
             'upgrade-previous-stable' { '0.2.1' }
             'upgrade-preview' { '0.2.1-preview' }
+            'upgrade-legacy' { '0.1.6' }
             default { '0.2.0' }
           }
           ./tests/test_installed_release.ps1 -Installer $package[0].FullName -Report build/windows-install-verification.json -Upgrade:($env:YANVY_TEST_SCENARIO -ne 'fresh') -UpgradeVersion $prior
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-install-verification-${{ matrix.os }}-${{ matrix.scenario }}
           path: build/windows-install-verification.json

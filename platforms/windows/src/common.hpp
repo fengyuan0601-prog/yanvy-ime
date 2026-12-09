@@ -72,6 +72,10 @@ inline bool CanCreateUserData(std::filesystem::path path) {
 inline bool LearningInOrdinaryFields(const std::filesystem::path& root) {
   return GetPrivateProfileIntW(L"learning",L"ordinary_fields",0,(root/L"settings.ini").c_str())==1;
 }
+// Off by default: tapping Shift alone also switches Chinese / English.
+inline bool ShiftTogglesMode(const std::filesystem::path& root) {
+  return GetPrivateProfileIntW(L"input",L"shift_toggle",0,(root/L"settings.ini").c_str())==1;
+}
 inline std::filesystem::path InstalledDataRoot(const std::filesystem::path& runtime) {
   wchar_t value[32768]{};
   GetPrivateProfileStringW(L"paths",L"data_root",L"",value,DWORD(std::size(value)),(runtime/L"installation.ini").c_str());
@@ -83,6 +87,40 @@ inline std::filesystem::path InstalledDataRoot(const std::filesystem::path& runt
   // cannot read the installing user's chosen data directory.
   return std::filesystem::is_directory(selected/L"data",error)&&!error?selected:runtime;
 }
+// A profile moved with a junction (for example C:\Users -> D:\Users) is used
+// through its resolved local target. The target itself must be a plain local
+// path; network shares and further links are still refused.
+inline std::filesystem::path ResolveLocalPath(const std::filesystem::path& path) {
+  if(PlainLocalPath(path))return path;
+  if(!path.is_absolute())return {};
+  auto existing=path;
+  while(!existing.empty()&&GetFileAttributesW(existing.c_str())==INVALID_FILE_ATTRIBUTES){
+    const auto parent=existing.parent_path();if(parent==existing)return {};existing=parent;
+  }
+  HANDLE handle=CreateFileW(existing.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,
+      OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+  if(handle==INVALID_HANDLE_VALUE)return {};
+  std::wstring final(32768,L'\0');
+  const DWORD length=GetFinalPathNameByHandleW(handle,final.data(),DWORD(final.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+  CloseHandle(handle);
+  if(!length||length>=final.size())return {};
+  final.resize(length);
+  if(final.compare(0,4,L"\\\\?\\")==0)final.erase(0,4);
+  if(final.compare(0,4,L"UNC\\")==0)return {};
+  std::error_code error;
+  const auto rest=path.lexically_relative(existing);
+  auto resolved=rest.empty()||rest==L"."?std::filesystem::path(final):std::filesystem::path(final)/rest;
+  return PlainLocalPath(resolved)?resolved:std::filesystem::path{};
+}
+// The engine never loads a chosen location that became unsafe (a link, a
+// network or removed drive); the protected copy beside the program keeps
+// input working. Installer and cleanup code keep using InstalledDataRoot.
+inline std::filesystem::path EngineDataRoot(const std::filesystem::path& runtime) {
+  auto selected=InstalledDataRoot(runtime);
+  std::error_code error;
+  if(selected.empty()&&std::filesystem::is_directory(runtime/L"data",error)&&!error)return runtime;
+  return selected;
+}
 inline std::filesystem::path UserDataRoot() {
 #ifdef YANVY_TSF_HOST_FIXTURE
   return fixture_user_root;
@@ -93,7 +131,7 @@ inline std::filesystem::path UserDataRoot() {
     // Writers validate the local path before explicitly creating directories.
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DONT_VERIFY,nullptr,&local))) return std::filesystem::path{};
     auto path=std::filesystem::path(local)/L"YANVY";
-    CoTaskMemFree(local);return PlainLocalPath(path)?path:std::filesystem::path{};
+    CoTaskMemFree(local);return ResolveLocalPath(path);
   }();
   return root;
 #endif

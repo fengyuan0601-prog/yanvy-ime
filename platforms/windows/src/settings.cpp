@@ -3,6 +3,7 @@
 #include "settings_compat.hpp"
 #include <shellapi.h>
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
   int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
   if(!argv||argc==1){
     const HRESULT forwarded=yanvy::ForwardSupersededSettings(yanvy::ModuleDir());

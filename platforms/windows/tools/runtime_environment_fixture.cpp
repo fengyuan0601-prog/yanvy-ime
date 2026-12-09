@@ -43,6 +43,13 @@ int wmain(int argc,wchar_t** argv) {
   if(yanvy::InstalledDataRoot(runtime)!=runtime)return 5;
   std::filesystem::create_directories(selected/L"data");
   if(yanvy::InstalledDataRoot(runtime)!=selected)return 6;
+  // An unsafe chosen location is refused; the engine uses the protected copy.
+  if(!WritePrivateProfileStringW(L"paths",L"data_root",L"\\\\server\\share\\YANVY",(runtime/L"installation.ini").c_str()))return 17;
+  if(!yanvy::InstalledDataRoot(runtime).empty()||!yanvy::EngineDataRoot(runtime).empty())return 18;
+  std::filesystem::create_directories(runtime/L"data");
+  if(yanvy::EngineDataRoot(runtime)!=runtime||!yanvy::InstalledDataRoot(runtime).empty())return 19;
+  std::filesystem::remove(runtime/L"data");
+  if(!WritePrivateProfileStringW(L"paths",L"data_root",selected.c_str(),(runtime/L"installation.ini").c_str()))return 20;
   if(!yanvy::CanCreateUserData(base/L"normal"/L"future"))return 7;
   const auto restricted=base/L"directory-only";
   std::filesystem::create_directory(restricted);

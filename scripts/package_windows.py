@@ -16,6 +16,21 @@ from windows_file_version import version_value
 
 ROOT=Path(__file__).resolve().parents[1]
 
+def source_epoch(commit):
+    """Reproducible build time: SOURCE_DATE_EPOCH, else the commit time."""
+    value=os.environ.get("SOURCE_DATE_EPOCH")
+    if value is None:
+        value=subprocess.check_output(["git","log","-1","--format=%ct",commit],cwd=ROOT,text=True).strip()
+    if not value.isdigit():
+        raise SystemExit("SOURCE_DATE_EPOCH must be a non-negative integer.")
+    return int(value)
+
+def normalize_times(root,epoch):
+    """NSIS stores each file's modification time; fix them for identical output."""
+    for path in sorted(root.rglob("*"),key=lambda item:len(item.parts),reverse=True):
+        os.utime(path,(epoch,epoch))
+    os.utime(root,(epoch,epoch))
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build",type=Path,required=True)
@@ -85,18 +100,18 @@ def main():
         raise SystemExit("Commit the reviewed sources before creating a distributable package.")
     records={str(f.relative_to(a.stage)).replace("\\","/"):hashlib.sha256(f.read_bytes()).hexdigest()
              for f in a.stage.rglob("*") if f.is_file()}
+    epoch=source_epoch(commit)
     github_source=os.environ.get("GITHUB_SHA")==commit and os.environ.get("GITHUB_REPOSITORY")
     info={"version":VERSION,"windows_version":WINDOWS_VERSION,"channel":CHANNEL,"architecture":"x64","unsigned":True,
           "source_commit":commit,
           "source_url":f"https://github.com/{github_source}/tree/{commit}" if github_source else None,
           "source_archive":f"YANVY-{VERSION}-corresponding-source-{commit[:7]}.zip",
-          "created_at_utc":datetime.now(timezone.utc).isoformat(),"rime":"1.10.0",
+          "created_at_utc":datetime.fromtimestamp(epoch,timezone.utc).isoformat(),"created_at_source":"source-commit","rime":"1.10.0",
           "files_sha256":records,"rime_build":rime_build,
           "toolchain":{
               "compiler":version_value(a.build/"YANVY-Server.exe","Compiler"),
               "windows_sdk":version_value(a.build/"YANVY-Server.exe","WindowsSDK") or None,
               "runner_image":os.environ.get("ImageVersion"),
-              "actions_run_id":os.environ.get("GITHUB_RUN_ID"),
               "nsis":subprocess.check_output([str(a.makensis.resolve()),"/VERSION"],text=True).strip() if a.makensis else None,
           },
           "verification_scope":{
@@ -138,6 +153,7 @@ def main():
                    for d in sorted(data_dirs,key=lambda d:len(d.parts),reverse=True)]
     data_lines += ['ClearErrors']
     (a.stage.parent/(a.stage.name+"-data-uninstall.nsh")).write_text("\n".join(data_lines)+"\n",encoding="utf-8")
+    normalize_times(a.stage,epoch)
     print(a.stage.resolve())
 
 if __name__=="__main__":main()

@@ -2,8 +2,11 @@
 // Visual surface only. The transaction, permissions and rollback stay in View.
   void Fonts(){ClearFonts();body=Font(D(14));caption_font=Font(D(12));headline=Font(D(27),FW_SEMIBOLD);brand=Font(D(32),FW_SEMIBOLD);strong=Font(D(14),FW_SEMIBOLD);
     icon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,D(52),D(52),LR_SHARED));}
-  const wchar_t* Title()const{return page==1?(uninstall?L"正在卸载言舟":L"正在为你准备言舟"):page==2?(uninstall?(configuration_failed?L"已卸载，清理需检查":L"已完成卸载"):configuration_failed?L"已安装，配置需检查":L"安装完成，准备输入"):page==3?L"还差一步，请检查":uninstall?L"卸载言舟":L"欢迎使用言舟";}
-  const wchar_t* Primary()const{return startup_blocked?L"关闭":page==1?L"正在处理…":page==2?L"完成":page==3?L"重新尝试":uninstall?L"确认卸载":L"开始安装";}
+  // Downgrade refusal: nothing to retry; the only action is closing.
+  bool Downgrade()const{return page==3&&result==kDowngradeRefused;}
+  bool Refused()const{return startup_blocked||Downgrade();}
+  const wchar_t* Title()const{return Downgrade()?L"已安装更新的版本":page==1?(uninstall?L"正在卸载言舟":L"正在为你准备言舟"):page==2?(uninstall?(configuration_failed?L"已卸载，清理需检查":L"已完成卸载"):configuration_failed?L"已安装，配置需检查":L"安装完成，准备输入"):page==3?L"还差一步，请检查":uninstall?L"卸载言舟":L"欢迎使用言舟";}
+  const wchar_t* Primary()const{return Refused()?L"关闭":page==1?L"正在处理…":page==2?L"完成":page==3?L"重新尝试":uninstall?L"确认卸载":L"开始安装";}
   void Text(HDC dc,const wchar_t* text,RECT rect,HFONT font,COLORREF color,bool wrap=false){
     if(!wrap){Label(dc,text,rect,font,color);return;}auto old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);DrawTextW(dc,text,-1,&rect,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);
   }
@@ -18,7 +21,7 @@
     Text(dc,L"免费开源，无广告",R(34,449,202,475),caption_font,p.muted);Text(dc,L"一念开物 · IDEORIN",R(32,512,210,541),caption_font,p.muted);
     Text(dc,uninstall?L"卸载向导":L"WINDOWS 输入法",R(256,28,520,51),caption_font,p.muted);Label(dc,kVersion,R(650,28,768,51),caption_font,p.muted,DT_RIGHT);
     if(!live)Text(dc,Title(),R(256,68,768,111),headline,p.text);
-    const wchar_t* subtitle=startup_blocked?L"当前启动权限不适合准备用户词库，尚未执行安装或卸载。":page==1?L"请保持窗口打开，完成后即可开始使用。":page==2?(uninstall?L"感谢使用。你的其他输入方式不受影响。":configuration_failed?L"请查看下方提示，完成当前用户的配置。":L"从系统输入法列表选择言舟，开启新的输入体验。"):
+    const wchar_t* subtitle=startup_blocked?L"当前启动权限不适合准备用户词库，尚未执行安装或卸载。":Downgrade()?L"为保护你的设置和词库，旧版本安装包不会覆盖新版本。":page==1?L"请保持窗口打开，完成后即可开始使用。":page==2?(uninstall?L"感谢使用。你的其他输入方式不受影响。":configuration_failed?L"请查看下方提示，完成当前用户的配置。":L"从系统输入法列表选择言舟，开启新的输入体验。"):
       page==3?L"按下方提示调整后重试，你也可以查看本机诊断。":uninstall?L"移除言舟的系统组件，保留你的个人设置。":L"全拼、双拼、五笔，一套熟悉的输入习惯。";
     Text(dc,subtitle,R(256,122,768,160),body,p.muted,true);
     if(page==0||page==3){
@@ -44,7 +47,15 @@
       const wchar_t* steps[]={uninstall?L"注销系统输入法":L"准备离线词库",uninstall?L"移除已列明的程序":L"安装并注册系统组件",uninstall?L"保留个人设置":L"启用输入法与所选方案"};
       int active=stage==Stage::prepare_data?0:stage==Stage::machine?1:2;
       for(int i=0;i<3;++i){int y=239+i*42;RECT badge=R(276,y+3,298,y+25);Rounded(dc,badge,D(11),i<=active?p.selection:p.chip,i<=active?p.selection:p.chip);auto number=std::to_wstring(i+1);Label(dc,number.c_str(),badge,caption_font,i<=active?p.accent:p.muted,DT_CENTER);Text(dc,steps[i],R(310,y,746,y+30),body,i==active?p.text:p.muted);}
-      if(!live){Fill(dc,R(276,385,748,391),p.line);Rounded(dc,R(276,385,440,391),D(3),p.accent,p.accent);}
+      // Determinate, custom-drawn progress: each known phase owns a span.
+      const float value=std::clamp(live?shown:.34f,0.f,1.f);
+      const int percent=int(value*100.f+.5f);
+      const auto label=std::to_wstring(percent)+L"%";
+      Label(dc,uninstall?L"移除进度":L"安装进度",R(276,358,520,380),caption_font,p.muted);
+      Label(dc,label.c_str(),R(600,358,748,380),caption_font,p.accent,DT_RIGHT);
+      const RECT track=R(276,386,748,394);Rounded(dc,track,D(4),p.line,p.line);
+      const int filled=track.left+int(float(track.right-track.left)*value);
+      if(filled-track.left>=D(8))Rounded(dc,{track.left,track.top,filled,track.bottom},D(4),p.accent,p.accent);
     }else if(page==2){
       Rounded(dc,R(256,176,768,424),D(12),p.background,p.border);
       Rounded(dc,R(276,196,308,228),D(16),p.selection,p.selection);Label(dc,L"✓",R(276,196,308,228),strong,p.accent,DT_CENTER);Text(dc,uninstall?L"已移除输入法注册":L"接下来，这样使用",R(322,194,746,231),strong,p.text);
@@ -58,7 +69,7 @@
     }
     if(!live&&!status.empty())Text(dc,status.c_str(),R(256,447,768,484),caption_font,page==3?RGB(165,58,44):p.muted,true);
     Fill(dc,R(256,496,768,497),p.line);
-    if(!live){Text(dc,NeedsDiagnostic()?L"查看诊断":L"版本与许可",R(256,520,438,546),caption_font,p.accent);if(page!=1&&page!=2)Button(dc,R(522,514,614,552),L"取消",false);
+    if(!live){Text(dc,NeedsDiagnostic()?L"查看诊断":L"版本与许可",R(256,520,438,546),caption_font,p.accent);if(page!=1&&page!=2&&!Refused())Button(dc,R(522,514,614,552),L"取消",false);
       if(page==2&&!uninstall)Button(dc,R(506,514,614,552),L"打开设置",false);
       Button(dc,R(630,514,768,552),Primary(),true,page==1);}
   }
@@ -70,15 +81,15 @@
     place(primary,R(630,514,768,552));place(secondary,R(522,514,614,552));place(browse,R(682,225,750,263));place(schema_box,R(476,351,768,520));
     SendMessageW(schema_box,WM_SETFONT,reinterpret_cast<WPARAM>(body),TRUE);SendMessageW(schema_box,CB_SETITEMHEIGHT,WPARAM(-1),D(32));
     place(learning_choice,R(256,412,762,441));SendMessageW(learning_choice,WM_SETFONT,reinterpret_cast<WPARAM>(body),TRUE);
-    place(notes,R(256,514,438,552));place(settings,R(506,514,614,552));place(progress,R(276,385,748,393));
+    place(notes,R(256,514,438,552));place(settings,R(506,514,614,552));
     for(auto control:{primary,secondary,browse,settings,notes}){SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(strong),TRUE);TrackSurface(control);}Refresh();
   }
   void Refresh(){
     StyleCombo(schema_box,false,dpi);
     ShowWindow(learning_choice,uninstall&&(page==0||page==3)&&HasLearning()&&!startup_blocked?SW_SHOW:SW_HIDE);
     SetWindowTextW(notes,NeedsDiagnostic()?L"查看诊断":L"版本与许可");SetWindowTextW(heading,Title());SetWindowTextW(primary,Primary());SetWindowTextW(status_control,status.c_str());SetWindowTextW(path_control,target.c_str());
-    EnableWindow(primary,page!=1);ShowWindow(secondary,page!=1&&page!=2?SW_SHOW:SW_HIDE);ShowWindow(settings,page==2&&!uninstall?SW_SHOW:SW_HIDE);
-    ShowWindow(browse,(page==0||page==3)&&!uninstall?SW_SHOW:SW_HIDE);EnableWindow(browse,!startup_blocked);EnableWindow(path_control,!startup_blocked);EnableWindow(schema_box,!startup_blocked);ShowWindow(path_control,page==0||page==3?SW_SHOW:SW_HIDE);
+    EnableWindow(primary,page!=1);ShowWindow(secondary,page!=1&&page!=2&&!Refused()?SW_SHOW:SW_HIDE);ShowWindow(settings,page==2&&!uninstall?SW_SHOW:SW_HIDE);
+    ShowWindow(browse,(page==0||page==3)&&!uninstall?SW_SHOW:SW_HIDE);EnableWindow(browse,!Refused());EnableWindow(path_control,!Refused());EnableWindow(schema_box,!Refused());ShowWindow(path_control,page==0||page==3?SW_SHOW:SW_HIDE);
     ShowWindow(schema_box,(page==0||page==3)&&!uninstall?SW_SHOW:SW_HIDE);SendMessageW(schema_box,CB_SETCURSEL,schema,0);
-    ShowWindow(progress,page==1?SW_SHOW:SW_HIDE);SendMessageW(progress,PBM_SETMARQUEE,page==1,35);EnableWindow(notes,page!=1);InvalidateRect(window,nullptr,FALSE);
+    EnableWindow(notes,page!=1);InvalidateRect(window,nullptr,FALSE);
   }

@@ -39,15 +39,31 @@ inline HRESULT ForwardSupersededSettings(const std::filesystem::path& own){
   DWORD error=0;
   return StartUserProcess(target,L"\""+target.wstring()+L"\"",current,&error)?S_OK:HRESULT_FROM_WIN32(error);
 }
-inline constexpr const wchar_t* kSettingsCompatibilityVersions[]={L"0.1.0",L"0.1.1",L"0.1.2",L"0.1.3",L"0.1.4",L"0.1.5",L"0.1.6",L"0.2.0-beta.1",L"0.2.0-beta.2"};
+// Every protected build directory older than `current`, whatever its release
+// name. Newer builds, transaction scratch directories, files and links are
+// never returned, so a fixed table cannot fall behind new releases.
+inline std::vector<std::filesystem::path> SupersededBuildDirectories(const std::filesystem::path& current){
+  std::vector<std::filesystem::path> result;
+  ReleaseIdentity mine;if(!ParseReleaseIdentity(current.filename().wstring(),mine))return result;
+  const auto root=MachineStoreRoot();if(root.empty())return result;
+  std::error_code error;std::filesystem::directory_iterator it(root,error),end;
+  for(;!error&&it!=end;it.increment(error)){
+    const auto path=it->path();const auto leaf=path.filename().wstring();
+    const DWORD attributes=GetFileAttributesW(path.c_str());
+    if(attributes==INVALID_FILE_ATTRIBUTES||!(attributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes&FILE_ATTRIBUTE_REPARSE_POINT))continue;
+    ReleaseIdentity identity;
+    if(SameMachinePath(path,current)||!MachineRuntimeShape(path)||!ParseReleaseIdentity(leaf,identity))continue;
+    if(CompareReleaseIdentity(identity,mine)<0)result.push_back(path);
+  }
+  return result;
+}
 template<class ScheduleRemoval>
 HRESULT RestoreMissingSettingsEntries(const std::filesystem::path& current,ScheduleRemoval schedule){
   HRESULT hr=ValidateMachineRuntime(current);if(FAILED(hr))return hr;
   const auto source=current/L"YANVY-Settings.exe";std::error_code error;
   if(!std::filesystem::is_regular_file(source,error)||error)return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
   HRESULT result=S_OK;
-  for(const auto version:kSettingsCompatibilityVersions){
-    const auto previous=MachineRuntimeRoot(version);if(SameMachinePath(previous,current))continue;
+  for(const auto& previous:SupersededBuildDirectories(current)){
     const DWORD attributes=GetFileAttributesW((previous/L"YANVY-TSF.dll").c_str());
     if(attributes==INVALID_FILE_ATTRIBUTES){const DWORD read=GetLastError();if(read!=ERROR_FILE_NOT_FOUND&&read!=ERROR_PATH_NOT_FOUND&&SUCCEEDED(result))result=HRESULT_FROM_WIN32(read);continue;}
     if(attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)){if(SUCCEEDED(result))result=E_ACCESSDENIED;continue;}

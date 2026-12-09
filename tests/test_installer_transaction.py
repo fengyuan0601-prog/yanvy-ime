@@ -18,6 +18,22 @@ import winreg
 ROOT=Path(__file__).resolve().parents[1]
 PRODUCT_KEY=r'Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY'
 
+def cancel_pending_delete(root):
+    """Drop restart deletions this fixture queued under its own directory."""
+    name='PendingFileRenameOperations'
+    path=r'SYSTEM\CurrentControlSet\Control\Session Manager'
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,path,0,winreg.KEY_READ|winreg.KEY_SET_VALUE|winreg.KEY_WOW64_64KEY) as key:
+        try:items=winreg.QueryValueEx(key,name)[0]
+        except FileNotFoundError:return
+        prefix=str(root).lower()
+        kept=[]
+        for source,target in zip(items[0::2],items[1::2]):
+            if not target and source.lower().removeprefix('\\??\\').startswith(prefix):continue
+            kept+=[source,target]
+        if kept:winreg.SetValueEx(key,name,0,winreg.REG_MULTI_SZ,kept)
+        else:winreg.DeleteValue(key,name)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture-binary',type=Path,required=True)
@@ -36,7 +52,8 @@ def main():
                'rollback-unregister-failure','legacy-registration-failure','legacy-rollback-failure',
                'success','reinstall-without-reboot','legacy-key-success','unicode-success','unsafe-previous','retire-failure','uninstall-failure','wrong-runtime-target','metadata-failure',
                'repair-success','repair-relocate','repair-register-failure','repair-metadata-failure',
-               'repair-locked-dll','repair-missing-uninstaller','repair-without-verification','settings-entries-warning')
+               'repair-locked-dll','repair-missing-uninstaller','repair-without-verification','settings-entries-warning',
+               'uninstall-locked-file')
     if a.scenario and not set(a.scenario).issubset(scenarios):parser.error('Unknown scenario')
     for scenario in scenarios:
         if a.scenario and scenario not in a.scenario:continue
@@ -213,8 +230,22 @@ def main():
                 assert (new/'YANVY-Setup.exe').exists() and read_key('InstallLocation')==str(new)
                 assert (new/'fixture-trace.txt').read_text()=='check\nregister\nretire\nunregister\n'
                 (new/'unregister-result.txt').unlink()
-            removed=subprocess.run(command,env=env,timeout=30)
-            assert removed.returncode in (0,3010),(scenario,removed.returncode)
+            held=None
+            if scenario=='uninstall-locked-file':
+                # A package file held without delete sharing (scanner/indexer)
+                # can be neither deleted nor renamed. Uninstall retries, then
+                # queues it for restart; without the right to queue (ordinary
+                # fixture run) it must report a cleanup warning, never success.
+                held=open(new/'TESTING.txt','rb')
+            try:removed=subprocess.run(command,env=env,timeout=60)
+            finally:
+                if held:held.close()
+            if held:
+                expected=3010 if ctypes.windll.shell32.IsUserAnAdmin() else 33
+                assert removed.returncode==expected,(scenario,removed.returncode)
+                assert (new/'TESTING.txt').exists() and not (new/'YANVY-Server.exe').exists()
+                if expected==3010:cancel_pending_delete(new)
+            else:assert removed.returncode in (0,3010),(scenario,removed.returncode)
             for _ in range(50):
                 if not (new/'YANVY-Setup.exe').exists():break
                 time.sleep(.1)

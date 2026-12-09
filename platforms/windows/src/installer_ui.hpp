@@ -4,8 +4,9 @@
 #include "version.hpp"
 #include "machine_store.hpp"
 namespace yanvy {
-inline std::filesystem::path SelectDefaultInstall(bool preferred,const std::filesystem::path& local){
-  return preferred?std::filesystem::path(L"E:\\Codex\\Programs")/L"YANVY"/kRuntimeDirectory:local/L"Programs"/L"YANVY"/kRuntimeDirectory;
+// The default dictionary location is always under the user's LocalAppData.
+inline std::filesystem::path SelectDefaultInstall(const std::filesystem::path& local){
+  return local/L"Programs"/L"YANVY"/kRuntimeDirectory;
 }
 inline std::filesystem::path ResolveInstallPath(const std::filesystem::path& selected){
   const auto name=selected.filename().wstring();

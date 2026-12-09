@@ -20,6 +20,8 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <wrl/client.h>
+#include <algorithm>
+#include <cmath>
 
 namespace yanvy {
 bool ValidInstallPath(const std::filesystem::path& path){
@@ -49,13 +51,27 @@ DWORD ReadPreviousInstallation(std::filesystem::path& runtime,std::filesystem::p
 }
 std::filesystem::path DefaultInstall(){
   PWSTR local=nullptr;std::filesystem::path result;
-  if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))){result=SelectDefaultInstall(false,std::filesystem::path(local));CoTaskMemFree(local);}
+  if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))){result=SelectDefaultInstall(std::filesystem::path(local));CoTaskMemFree(local);}
   return result;
 }
+// The first marker line names the release that wrote a dictionary folder.
+bool DataMarkerRelease(const std::filesystem::path& root,const std::wstring& release){
+  HANDLE file=CreateFileW((root/L"YANVY-INSTALL-MARKER.txt").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+  if(file==INVALID_HANDLE_VALUE)return false;
+  char buffer[257]{};DWORD count=0;const bool read=ReadFile(file,buffer,256,&count,nullptr)!=FALSE;CloseHandle(file);
+  if(!read)return false;
+  std::string line(buffer,count);line=line.substr(0,line.find('\n'));if(!line.empty()&&line.back()=='\r')line.pop_back();
+  return line=="YANVY "+std::string(release.begin(),release.end());
+}
+// Installer phases with a known order drive a determinate progress bar. Each
+// phase owns a fixed span; inside it the bar eases toward the span's end and
+// never reaches it until the phase really completes.
+struct PhaseSpan { float start,end,seconds; };
 constexpr int primary_id=101,secondary_id=102,browse_id=103,notes_id=104,settings_id=105,remove_learning_id=106;
 struct View {
   FileLease transaction;
-  HINSTANCE instance{};HWND window{},primary{},secondary{},browse{},notes{},settings{},progress{},heading{},status_control{},path_control{},learning_choice{};
+  HINSTANCE instance{};HWND window{},primary{},secondary{},browse{},notes{},settings{},heading{},status_control{},path_control{},learning_choice{};
+  float shown=0;ULONGLONG phase_started=0;
   HWND schema_box{};uint32_t schema=1;
   UINT dpi=96;int page=0;bool uninstall=false,preview=false;DWORD result=0;HANDLE worker=nullptr;
   enum class Stage { none, prepare_data, machine, enable_user, stop_legacy, apply_schema, verify_broker, cleanup_data };
@@ -119,12 +135,42 @@ struct View {
     result=code?code:ERROR_GEN_FAILURE;
     configuration_phase=phase;
   }
+  PhaseSpan Span()const{
+    if(uninstall)return stage==Stage::machine?PhaseSpan{0.f,.9f,8.f}:PhaseSpan{.9f,.98f,2.f};
+    switch(stage){
+      case Stage::prepare_data:return {0.f,.22f,4.f};
+      case Stage::machine:return {.22f,.70f,12.f};
+      case Stage::enable_user:return {.70f,.78f,2.f};
+      case Stage::stop_legacy:return {.78f,.84f,2.f};
+      case Stage::apply_schema:return {.84f,.90f,2.f};
+      case Stage::verify_broker:return {.90f,.98f,8.f};
+      default:return {shown,shown,1.f};
+    }
+  }
+  void BeginPhase(Stage next){
+    stage=next;page=1;phase_started=GetTickCount64();
+    if(window){SetTimer(window,1,200,nullptr);SetTimer(window,2,33,nullptr);}
+  }
+  void Animate(){
+    if(page!=1){KillTimer(window,2);return;}
+    const auto span=Span();const float elapsed=float(GetTickCount64()-phase_started)/1000.f;
+    const float target=span.start+(span.end-span.start)*(1.f-std::exp(-elapsed/span.seconds));
+    if(target>shown)shown+=(target-shown)*.18f;
+    RECT bar=R(276,356,748,396);InvalidateRect(window,&bar,FALSE);
+  }
+  void PreviewStep(){
+    const Stage order[]={Stage::prepare_data,Stage::machine,Stage::enable_user,Stage::stop_legacy,Stage::apply_schema,Stage::verify_broker,Stage::none};
+    Stage next=Stage::none;
+    if(!uninstall)for(size_t i=0;i+1<std::size(order);++i)if(order[i]==stage){next=order[i+1];break;}
+    if(next==Stage::none){KillTimer(window,3);KillTimer(window,2);stage=Stage::none;page=2;shown=1.f;status=L"界面预览完成：未执行安装。";Refresh();return;}
+    BeginPhase(next);KillTimer(window,1);Refresh();
+  }
   bool Spawn(const std::filesystem::path& executable,const std::wstring& arguments,Stage next){
     if(next!=Stage::cleanup_data)diagnostic_phase=next==Stage::prepare_data?InstallerPhase::data_prepare:UserPhase(next);
     std::wstring command=L"\""+executable.wstring()+L"\" "+arguments;
     STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION process{};
     if(!CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,executable.parent_path().c_str(),&startup,&process))return false;
-    CloseHandle(process.hThread);worker=process.hProcess;stage=next;page=1;SetTimer(window,1,200,nullptr);Refresh();return true;
+    CloseHandle(process.hThread);worker=process.hProcess;BeginPhase(next);Refresh();return true;
   }
   bool StartMachine(){
     diagnostic_phase=uninstall?InstallerPhase::uninstall:InstallerPhase::machine_install;
@@ -145,14 +191,40 @@ struct View {
     launch.hwnd=window;launch.lpVerb=L"runas";launch.lpFile=exe.c_str();launch.lpParameters=arguments.c_str();launch.nShow=SW_HIDE;
     if(!ShellExecuteExW(&launch))return false;
     if(!launch.hProcess){SetLastError(ERROR_GEN_FAILURE);return false;}
-    worker=launch.hProcess;stage=Stage::machine;page=1;status=uninstall?L"正在卸载系统组件…":L"正在安装受保护的系统组件…";SetTimer(window,1,200,nullptr);Refresh();return true;
+    worker=launch.hProcess;BeginPhase(Stage::machine);status=uninstall?L"正在卸载系统组件…":L"正在安装受保护的系统组件…";Refresh();return true;
+  }
+  // A same-release dictionary folder whose uninstall cleanup was interrupted
+  // (a briefly locked file) keeps its marker and some exact files. It is not
+  // reusable, so preparing data would fail with a package mismatch. Finish the
+  // exact, ordinary-user cleanup first; unknown files are still preserved and
+  // a folder referenced by the registered installation is never touched.
+  void ClearDataLeftover(){
+    std::error_code error;
+    if(!std::filesystem::is_directory(target,error)||error||!DataMarkerRelease(target,kVersion))return;
+    if(!previous_data.empty()&&(SameMachinePath(previous_data,target)||InstallationReferencesData(target,previous_data)))return;
+    PackageManifest manifest;
+    if(!LoadPackageManifest(instance,manifest)||InspectPackageDestination(target,manifest,true)!=PackageDestination::rejected)return;
+    CleanupUserInstallation(target,true);
   }
   void Start(){
-    if(preview){status=L"界面预览不执行安装，也不更改系统输入法。";Refresh();return;}
+    if(preview){
+      // Walk through the real phase sequence (and progress spans) without
+      // running any worker, so the progress page can be checked visually.
+      shown=0;status=L"界面预览：演示进度，不执行安装，也不更改系统输入法。";
+      BeginPhase(uninstall?Stage::machine:Stage::prepare_data);KillTimer(window,1);SetTimer(window,3,1400,nullptr);Refresh();return;
+    }
     if(const DWORD permission=InstallerUserPermission()){startup_blocked=true;diagnostic_phase=InstallerPhase::startup;Fail(permission);return;}
     // A retry can select a different path. Cleanup ownership never transfers
     // from a previous failed attempt to the newly selected directory.
-    configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;configuration_phase=InstallerPhase::unknown;
+    configuration_failed=false;data_prepared=false;result=0;machine_result=0;cleanup_result=0;cleanup_done=false;broker_checked=false;diagnostic_phase=InstallerPhase::unknown;configuration_phase=InstallerPhase::unknown;shown=0;
+    if(!uninstall){
+      std::wstring installed;
+      if(CheckRegisteredInstallOrder(kRuntimeDirectory,&installed)==kDowngradeRefused){
+        diagnostic_phase=InstallerPhase::startup;result=kDowngradeRefused;
+        status=L"已安装更新的言舟 "+installed+L"，不能用旧版本 "+kVersion+L" 覆盖。如需改用此版本，请先卸载当前版本。";
+        page=3;Refresh();return;
+      }
+    }
     if(!ValidInstallPath(target)){diagnostic_phase=InstallerPhase::destination;result=10;status=L"位置无效：请选择本地普通文件夹。";page=3;Refresh();return;}
     const auto root=UserDataRoot();
     if(root.empty()||!PlainLocalPath(root)){Fail(ERROR_CANT_ACCESS_FILE);return;}
@@ -160,6 +232,7 @@ struct View {
     if(error){Fail(ERROR_ACCESS_DENIED);return;}
     const DWORD locked=transaction.Acquire(root/L"setup.lock");if(locked){Fail(locked);return;}
     if(!uninstall){const DWORD read=ReadPreviousInstallation(previous_install,previous_data);if(read){Fail(read);return;}}
+    if(!uninstall)ClearDataLeftover();
     if(uninstall)uninstall_data=InstalledDataRoot(Runtime());
     if(!uninstall){const HRESULT captured=CaptureUpgradeBroker(previous_install,Runtime(),upgrade_broker);if(FAILED(captured)){Fail(DWORD(captured));return;}}
     status=uninstall?L"正在卸载系统组件…":L"正在准备所选位置的离线词库…";
@@ -194,6 +267,8 @@ struct View {
     if(result==30)return uninstall?L"Windows 未完成输入法注销，程序文件已保留。":L"系统注册失败，请查看诊断和回退结果。";
     if(result==31)return L"安装失败，安全回退未完成。程序和词库已保留，请查看诊断。";
     if(result==ERROR_BUSY)return L"已有安装或卸载任务正在运行，请稍后再试。";
+    if(result==kDowngradeRefused)return L"已安装更新的言舟版本，不能用旧版本覆盖。如需改用此版本，请先卸载当前版本。";
+    if(result==ERROR_SHARING_VIOLATION)return L"上次卸载留下的文件仍被占用。请重启电脑后再安装。";
     wchar_t code[11]{};swprintf(code,11,L"0x%08lX",static_cast<unsigned long>(result));
     return std::wstring(L"操作未完成，错误码 ")+code+L"。请查看诊断。";
   }
@@ -212,7 +287,7 @@ struct View {
     return Spawn(Runtime()/executable,args,next);
   }
   void Finish(){
-    page=2;stage=Stage::none;
+    page=2;stage=Stage::none;shown=1.f;
     const bool runtime_trusted=uninstall||SUCCEEDED(ValidateMachineRuntime(Runtime()));
     if(!runtime_trusted)ConfigurationFailed(ERROR_ACCESS_DENIED,InstallerPhase::user_configuration);
     if(!uninstall&&runtime_trusted&&!broker_checked){
@@ -242,6 +317,11 @@ struct View {
         if(!MachineRuntimeShape(previous_install)&&FAILED(ValidatePreviousCleanup(previous_install)))clean(previous_install,false);
         if(!SameMachinePath(previous_data,previous_install))clean(previous_data,true);
       }
+      // Per-release engine caches of superseded releases (all of them, also on
+      // uninstall the current one). Best effort: a cache file still held by a
+      // running engine is retried by the next setup run and never blocks it.
+      const auto user_root=UserDataRoot();
+      if(!user_root.empty())CleanupUserProfileCaches(user_root,kVersion,uninstall);
       if(cleanup_result){
         if(uninstall)ConfigurationFailed(cleanup_result,InstallerPhase::cleanup);
         else if(!configuration_failed)diagnostic_phase=InstallerPhase::cleanup;
@@ -261,10 +341,9 @@ struct View {
       machine_result=code;
       if(code!=0&&code!=3010&&code!=33){Fail(code);return;}
       if(uninstall){
-        HKEY run=nullptr;LSTATUS cleanup=RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&run);
-        if(cleanup==ERROR_SUCCESS){cleanup=RemoveRunEntry(run,L"YANVY");
-          const auto legacy=RemoveRunEntry(run,L"YANVY-dev");if(cleanup==ERROR_SUCCESS)cleanup=legacy;
-          RegCloseKey(run);}
+        // Remove only this user's startup entry for the build being removed
+        // (or one whose server file is already gone), never a newer build's.
+        const LSTATUS cleanup=RemoveOwnedRunEntries(HKEY_CURRENT_USER,Runtime());
         if(cleanup!=ERROR_SUCCESS&&cleanup!=ERROR_FILE_NOT_FOUND&&cleanup!=ERROR_PATH_NOT_FOUND)ConfigurationFailed(DWORD(cleanup),InstallerPhase::cleanup);
         Finish();return;
       }
@@ -283,20 +362,91 @@ struct View {
     Finish();
   }
 };
+// Diagnostics / notes window: same custom-drawn surface as the main window.
+// The diagnostic view shows a readable Chinese summary followed by the raw,
+// copyable key=value report; nothing is uploaded.
+// Not 1 or 2: IsDialogMessage sends IDOK/IDCANCEL for Enter/Esc.
+constexpr int notes_text_id=201,notes_copy_id=202,notes_close_id=203;
+struct NotesState {
+  View* view=nullptr;bool diagnostics=false;std::wstring raw;HFONT title{};HBRUSH card{};
+  ~NotesState(){if(title)DeleteObject(title);if(card)DeleteObject(card);}
+};
+std::wstring WithCrLf(const std::wstring& raw){
+  std::wstring text;text.reserve(raw.size()+raw.size()/16);
+  for(size_t index=0;index<raw.size();++index){if(raw[index]==L'\n'&&(index==0||raw[index-1]!=L'\r'))text+=L'\r';text+=raw[index];}
+  return text;
+}
+bool CopyText(HWND owner,const std::wstring& text){
+  if(!OpenClipboard(owner))return false;
+  bool ok=false;EmptyClipboard();
+  if(HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE,(text.size()+1)*sizeof(wchar_t))){
+    if(auto target=static_cast<wchar_t*>(GlobalLock(memory))){memcpy(target,text.c_str(),(text.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);ok=SetClipboardData(CF_UNICODETEXT,memory)!=nullptr;}
+    if(!ok)GlobalFree(memory);
+  }
+  CloseClipboard();return ok;
+}
 LRESULT CALLBACK NotesProc(HWND window,UINT message,WPARAM wp,LPARAM lp){
-  if(message==WM_CREATE){auto view=static_cast<View*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(view));
-    auto data=FindResourceW(view->instance,MAKEINTRESOURCEW(102),RT_RCDATA);std::wstring text;
-    if(view->show_diagnostics){
+  auto state=reinterpret_cast<NotesState*>(GetWindowLongPtrW(window,GWLP_USERDATA));
+  if(message==WM_CREATE){
+    auto view=static_cast<View*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+    state=new NotesState;state->view=view;state->diagnostics=view->show_diagnostics;
+    state->title=Font(view->D(20),FW_SEMIBOLD);state->card=CreateSolidBrush(RGB(255,255,255));
+    SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));
+    std::wstring text;
+    if(state->diagnostics){
       auto phase=view->configuration_failed?view->configuration_phase:view->diagnostic_phase;
       if(view->result==26||(view->result&0xffff0000u)==0xa1260000u)phase=InstallerPhase::engine_check;
-      auto raw=FormatInstallerDiagnostic(phase,view->result,CollectInstallerEnvironment());
-      for(size_t index=0;index<raw.size();++index){if(raw[index]==L'\n'&&(index==0||raw[index-1]!=L'\r'))text+=L'\r';text+=raw[index];}
-    }else if(data){auto bytes=static_cast<const char*>(LockResource(LoadResource(view->instance,data)));auto raw=Wide(std::string(bytes,SizeofResource(view->instance,data)));if(!raw.empty()&&raw.front()==0xfeff)raw.erase(0,1);
-      for(size_t index=0;index<raw.size();++index){if(raw[index]==L'\n'&&(index==0||raw[index-1]!=L'\r'))text+=L'\r';text+=raw[index];}}
-    auto edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",text.c_str(),WS_VISIBLE|WS_CHILD|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,reinterpret_cast<HMENU>(1),view->instance,nullptr);
-    SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(view->body),TRUE);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(view->D(14),view->D(14)));return 0;}
-  if(message==WM_SIZE){MoveWindow(GetDlgItem(window,1),0,0,LOWORD(lp),HIWORD(lp),TRUE);return 0;}
+      const auto environment=CollectInstallerEnvironment();
+      state->raw=FormatInstallerDiagnostic(phase,view->result,environment);
+      text=WithCrLf(FormatInstallerDiagnosticReadable(phase,view->result,environment));
+    }else if(auto data=FindResourceW(view->instance,MAKEINTRESOURCEW(102),RT_RCDATA)){
+      auto bytes=static_cast<const char*>(LockResource(LoadResource(view->instance,data)));auto raw=Wide(std::string(bytes,SizeofResource(view->instance,data)));if(!raw.empty()&&raw.front()==0xfeff)raw.erase(0,1);
+      text=WithCrLf(raw);
+    }
+    const auto child=[&](const wchar_t* cls,const wchar_t* label,DWORD style,int id){return CreateWindowExW(0,cls,label,WS_CHILD|WS_VISIBLE|style,0,0,1,1,window,reinterpret_cast<HMENU>(INT_PTR(id)),view->instance,nullptr);};
+    auto edit=child(L"EDIT",text.c_str(),WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_NOHIDESEL,notes_text_id);
+    SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(view->body),TRUE);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(view->D(6),view->D(6)));
+    // One tab stop aligns the value column of the readable summary.
+    UINT tab=64;SendMessageW(edit,EM_SETTABSTOPS,1,reinterpret_cast<LPARAM>(&tab));
+    if(state->diagnostics)child(L"BUTTON",L"复制原始信息",BS_OWNERDRAW|WS_TABSTOP,notes_copy_id);
+    auto close=child(L"BUTTON",L"关闭",BS_OWNERDRAW|WS_TABSTOP,notes_close_id);
+    for(int id:{notes_copy_id,notes_close_id})if(auto button=GetDlgItem(window,id)){SendMessageW(button,WM_SETFONT,reinterpret_cast<WPARAM>(view->strong),TRUE);TrackSurface(button);}
+    SetFocus(close);return 0;}
+  if(!state)return DefWindowProcW(window,message,wp,lp);
+  View& v=*state->view;
+  if(message==WM_SIZE){
+    const int w=LOWORD(lp),h=HIWORD(lp);
+    MoveWindow(GetDlgItem(window,notes_text_id),v.D(36),v.D(100),w-v.D(72),h-v.D(100)-v.D(92),TRUE);
+    MoveWindow(GetDlgItem(window,notes_close_id),w-v.D(24)-v.D(96),h-v.D(62),v.D(96),v.D(38),TRUE);
+    if(auto copy=GetDlgItem(window,notes_copy_id))MoveWindow(copy,w-v.D(24)-v.D(96)-v.D(12)-v.D(132),h-v.D(62),v.D(132),v.D(38),TRUE);
+    InvalidateRect(window,nullptr,FALSE);return 0;}
+  if(message==WM_ERASEBKGND)return 1;
+  if(message==WM_PAINT){
+    PAINTSTRUCT ps{};HDC dc=BeginPaint(window,&ps);RECT rect{};GetClientRect(window,&rect);
+    auto buffer=CreateCompatibleDC(dc);auto bitmap=CreateCompatibleBitmap(dc,rect.right,rect.bottom);auto old=SelectObject(buffer,bitmap);
+    const auto p=Palette::Get(false);
+    Fill(buffer,rect,Canvas());
+    Fill(buffer,{0,0,rect.right,v.D(4)},p.accent);
+    Label(buffer,state->diagnostics?L"本机诊断":L"版本与开源说明",{v.D(24),v.D(24),rect.right-v.D(24),v.D(56)},state->title,p.text);
+    Label(buffer,state->diagnostics?L"仅在本机显示，不会上传。反馈问题时可复制原始信息。":L"言舟免费开源，无广告，不上传输入内容。",{v.D(24),v.D(58),rect.right-v.D(24),v.D(82)},v.caption_font,p.muted);
+    Rounded(buffer,{v.D(24),v.D(92),rect.right-v.D(24),rect.bottom-v.D(84)},v.D(12),p.background,p.border);
+    Fill(buffer,{0,rect.bottom-v.D(76),rect.right,rect.bottom-v.D(75)},p.line);
+    BitBlt(dc,0,0,rect.right,rect.bottom,buffer,0,0,SRCCOPY);SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);EndPaint(window,&ps);return 0;}
+  if(message==WM_CTLCOLORSTATIC||message==WM_CTLCOLOREDIT){auto dc=reinterpret_cast<HDC>(wp);SetBkColor(dc,RGB(255,255,255));SetTextColor(dc,RGB(22,44,62));return reinterpret_cast<LRESULT>(state->card);}
+  if(message==WM_DRAWITEM){
+    auto& item=*reinterpret_cast<DRAWITEMSTRUCT*>(lp);wchar_t text[40]{};GetWindowTextW(item.hwndItem,text,40);
+    Fill(item.hDC,item.rcItem,Canvas());
+    v.Button(item.hDC,item.rcItem,text,item.CtlID==notes_close_id,(item.itemState&ODS_DISABLED)!=0,(item.itemState&ODS_FOCUS)!=0,(item.itemState&ODS_SELECTED)!=0,SurfaceHot(item.hwndItem));
+    return TRUE;}
+  if(message==WM_COMMAND){
+    if(LOWORD(wp)==notes_copy_id){
+      if(CopyText(window,state->raw)){SetWindowTextW(GetDlgItem(window,notes_copy_id),L"已复制");SetTimer(window,1,1600,nullptr);}
+      return 0;}
+    if(LOWORD(wp)==notes_close_id||LOWORD(wp)==IDCANCEL){DestroyWindow(window);return 0;}
+  }
+  if(message==WM_TIMER&&wp==1){KillTimer(window,1);SetWindowTextW(GetDlgItem(window,notes_copy_id),L"复制原始信息");return 0;}
   if(message==WM_CLOSE){DestroyWindow(window);return 0;}
+  if(message==WM_NCDESTROY){SetWindowLongPtrW(window,GWLP_USERDATA,0);delete state;return 0;}
   return DefWindowProcW(window,message,wp,lp);
 }
 LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
@@ -311,7 +461,9 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
     v->learning_choice=control(L"BUTTON",L"同时删除本地学习词句",BS_AUTOCHECKBOX|WS_TABSTOP,remove_learning_id);
     v->secondary=control(L"BUTTON",L"取消",BS_OWNERDRAW|WS_TABSTOP,secondary_id);v->browse=control(L"BUTTON",L"更改",BS_OWNERDRAW|WS_TABSTOP,browse_id);
     v->notes=control(L"BUTTON",L"版本与开源说明",BS_OWNERDRAW|WS_TABSTOP,notes_id);v->settings=control(L"BUTTON",L"打开设置",BS_OWNERDRAW|WS_TABSTOP,settings_id);
-    v->progress=control(PROGRESS_CLASSW,L"安装进度",PBS_MARQUEE,113);v->status=v->preview?L"界面预览 · 不执行安装或更改系统注册":v->uninstall?L"卸载将请求 Windows 管理员授权。":L"安装包未签名。安装系统组件时，将请求管理员授权。";v->Layout();return 0;
+    // A start-up refusal already carries its own explanation.
+    if(v->page==0)v->status=v->preview?L"界面预览 · 不执行安装或更改系统注册":v->uninstall?L"卸载将请求 Windows 管理员授权。":L"安装包未签名。安装系统组件时，将请求管理员授权。";
+    v->Layout();return 0;
   }
   if(message==WM_ERASEBKGND)return 1;
   if(message==WM_PAINT){PAINTSTRUCT ps{};HDC dc=BeginPaint(window,&ps);RECT rect{};GetClientRect(window,&rect);auto buffer=CreateCompatibleDC(dc);auto bitmap=CreateCompatibleBitmap(dc,rect.right,rect.bottom);auto old=SelectObject(buffer,bitmap);v->Draw(buffer,true);BitBlt(dc,0,0,rect.right,rect.bottom,buffer,0,0,SRCCOPY);SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);EndPaint(window,&ps);return 0;}
@@ -324,16 +476,29 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
     else {Fill(item.hDC,item.rcItem,item.CtlID==browse_id?RGB(255,255,255):Canvas());v->Button(item.hDC,item.rcItem,text,item.CtlID==primary_id,(item.itemState&ODS_DISABLED)!=0,(item.itemState&ODS_FOCUS)!=0,(item.itemState&ODS_SELECTED)!=0,SurfaceHot(item.hwndItem));}
     return TRUE;}
   if(message==WM_DPICHANGED){v->dpi=FitSurfaceDpi(window,HIWORD(wp),800,560);auto r=reinterpret_cast<RECT*>(lp);RECT size{0,0,v->D(800),v->D(560)};AdjustWindowRectExForDpi(&size,GetWindowLongW(window,GWL_STYLE),FALSE,0,HIWORD(wp));SetWindowPos(window,nullptr,r->left,r->top,size.right-size.left,size.bottom-size.top,SWP_NOZORDER|SWP_NOACTIVATE);v->Fonts();v->Layout();return 0;}
-  if(message==WM_TIMER&&v->worker&&WaitForSingleObject(v->worker,0)==WAIT_OBJECT_0){
-    KillTimer(window,1);DWORD code=ERROR_GEN_FAILURE;GetExitCodeProcess(v->worker,&code);CloseHandle(v->worker);v->worker=nullptr;v->Complete(code);return 0;}
+  if(message==WM_TIMER){
+    if(wp==2){v->Animate();return 0;}
+    if(wp==3){v->PreviewStep();return 0;}
+    if(v->worker&&WaitForSingleObject(v->worker,0)==WAIT_OBJECT_0){
+      KillTimer(window,1);DWORD code=ERROR_GEN_FAILURE;GetExitCodeProcess(v->worker,&code);CloseHandle(v->worker);v->worker=nullptr;v->Complete(code);}
+    return 0;}
   if(message==WM_COMMAND){if(LOWORD(wp)==111&&HIWORD(wp)==EN_CHANGE){if(v->path_control){wchar_t path[32768]{};GetWindowTextW(v->path_control,path,32768);v->target=std::filesystem::path(path);}return 0;}if(LOWORD(wp)==114&&HIWORD(wp)==CBN_SELCHANGE){v->schema=uint32_t(SendMessageW(v->schema_box,CB_GETCURSEL,0,0));return 0;}switch(LOWORD(wp)){
-    case primary_id:if(v->page==2||v->startup_blocked)DestroyWindow(window);else if(v->page!=1)v->Start();return 0;
+    case primary_id:if(v->page==2||v->Refused())DestroyWindow(window);else if(v->page!=1)v->Start();return 0;
     case secondary_id:if(v->page!=1)DestroyWindow(window);return 0;
+    // Esc (delivered as IDCANCEL by IsDialogMessage) closes the window except
+    // while a transaction runs; the close button is disabled then as well.
+    case IDCANCEL:if(v->page!=1)DestroyWindow(window);return 0;
     case browse_id:v->Browse();return 0;
     case settings_id:{const auto runtime=v->Runtime();if(FAILED(ValidateMachineRuntime(runtime))){v->configuration_failed=true;v->result=ERROR_ACCESS_DENIED;v->status=L"系统组件验证未通过，请查看诊断。";v->Refresh();return 0;}auto exe=runtime/L"YANVY-Settings.exe";ShellExecuteW(window,L"open",exe.c_str(),nullptr,runtime.c_str(),SW_SHOWNORMAL);return 0;}
-    case notes_id:{WNDCLASSW wc{};wc.hInstance=v->instance;wc.lpfnWndProc=NotesProc;wc.lpszClassName=L"YANVY.Setup.Notes";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
+    case notes_id:{WNDCLASSW wc{};wc.hInstance=v->instance;wc.lpfnWndProc=NotesProc;wc.lpszClassName=L"YANVY.Setup.Notes";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(v->instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
       v->show_diagnostics=v->NeedsDiagnostic();
-      auto notes=CreateWindowExW(0,wc.lpszClassName,v->show_diagnostics?L"言舟 · 本机诊断（仅显示，不上传）":L"言舟 · 版本与开源说明",WS_OVERLAPPEDWINDOW,v->D(100),v->D(100),v->D(630),v->D(480),window,nullptr,v->instance,v);ShowWindow(notes,SW_SHOWNORMAL);return 0;}
+      RECT frame{0,0,v->D(640),v->D(520)};const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX;
+      AdjustWindowRectExForDpi(&frame,style,FALSE,WS_EX_CONTROLPARENT,v->dpi);
+      RECT owner{};GetWindowRect(window,&owner);
+      const int width=frame.right-frame.left,height=frame.bottom-frame.top;
+      auto notes=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,v->show_diagnostics?L"言舟 · 本机诊断":L"言舟 · 版本与开源说明",style,
+          owner.left+((owner.right-owner.left)-width)/2,owner.top+((owner.bottom-owner.top)-height)/2,width,height,window,nullptr,v->instance,v);
+      ShowWindow(notes,SW_SHOWNORMAL);return 0;}
   }}
   if(message==WM_CLOSE){if(v->page!=1)DestroyWindow(window);return 0;}
   if(message==WM_DESTROY){PostQuitMessage(0);return 0;}
@@ -342,7 +507,7 @@ LRESULT CALLBACK Proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
 }
 int InstallerUI(HINSTANCE instance,bool uninstall,bool preview,int show,DWORD startup_error){
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_PROGRESS_CLASS|ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
+  INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
   View view;view.instance=instance;view.uninstall=uninstall;view.preview=preview;
   if(uninstall){
     view.target=ModuleDir();
@@ -354,13 +519,24 @@ int InstallerUI(HINSTANCE instance,bool uninstall,bool preview,int show,DWORD st
       PackageManifest manifest;const bool reusable=SameMachinePath(view.previous_install,view.Runtime())&&SUCCEEDED(ValidateMachineRuntime(view.previous_install))&&ValidInstallPath(view.previous_data)&&LoadPackageManifest(instance,manifest)&&InspectPackageDestination(view.previous_data,manifest,true)==PackageDestination::reusable;
       view.target=SelectExistingInstallData(view.target,view.previous_install,view.Runtime(),view.previous_data,reusable);}}
   if(!startup_error&&!preview&&UserDataRoot().empty())startup_error=ERROR_CANT_ACCESS_FILE;
-  if(startup_error){view.startup_blocked=true;view.page=3;view.result=startup_error;view.diagnostic_phase=InstallerPhase::startup;view.status=view.FailureText();}
+  if(preview&&startup_error==kDowngradeRefused){
+    // Interface check of the downgrade refusal exactly as Start() shows it.
+    view.page=3;view.result=kDowngradeRefused;view.diagnostic_phase=InstallerPhase::startup;
+    view.status=std::wstring(L"已安装更新的言舟 9.9.9，不能用旧版本 ")+kVersion+L" 覆盖。如需改用此版本，请先卸载当前版本。";
+  }
+  else if(startup_error){view.startup_blocked=true;view.page=3;view.result=startup_error;view.diagnostic_phase=InstallerPhase::startup;view.status=view.FailureText();}
   WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=Proc;wc.lpszClassName=L"YANVY.Setup.rc1";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   UINT dpi=FitSurfaceDpi(nullptr,GetDpiForSystem(),800,560);RECT rect{0,0,MulDiv(800,int(dpi),96),MulDiv(560,int(dpi),96)};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRectExForDpi(&rect,style,FALSE,0,dpi);
   HWND window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,uninstall?L"言舟 · 卸载":L"言舟 · 安装",style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,instance,&view);
   if(!window)return 1;
   CenterSurface(window);ShowWindow(window,show);MSG message;
-  while(GetMessageW(&message,nullptr,0,0)>0)if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}
+  while(GetMessageW(&message,nullptr,0,0)>0){
+    // Route keyboard navigation (Tab, Esc) to whichever top-level installer
+    // window owns the message: the main window or the diagnostics window.
+    HWND root=message.hwnd?GetAncestor(message.hwnd,GA_ROOT):nullptr;
+    if(root&&IsDialogMessageW(root,&message))continue;
+    TranslateMessage(&message);DispatchMessageW(&message);
+  }
   return 0;
 }
 int RenderInstaller(HINSTANCE instance,const std::filesystem::path& output,UINT dpi,int page){

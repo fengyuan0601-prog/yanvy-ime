@@ -30,6 +30,11 @@ int wmain(int argc,wchar_t** argv){
     int result=1;std::ifstream(root/L"legacy-profile-result.txt")>>result;return result;
   }
   if(option==L"--prune-installer-seed")return 0;
+  // Superseded-build sweep: best effort, never part of the ordered trace.
+  if(option==L"--sweep-old-builds"){
+    if(argc!=3)return 1;
+    int result=0;std::ifstream(root/L"sweep-result.txt")>>result;return result;
+  }
   if(option==L"--restore-settings-entries"){
     int result=0;std::ifstream(root/L"settings-entries-result.txt")>>result;return result;
   }

@@ -36,10 +36,11 @@ inline LRESULT CALLBACK SurfaceControlProc(HWND window,UINT message,WPARAM wp,LP
 inline void TrackSurface(HWND window){SetWindowSubclass(window,SurfaceControlProc,0x594156,0);}
 inline bool SurfaceHot(HWND window){return GetPropW(window,L"YANVY.Surface.Hot")!=nullptr;}
 inline void StyleCombo(HWND window,bool dark,UINT dpi){SetPropW(window,L"YANVY.Surface.Combo",reinterpret_cast<HANDLE>(1));SetPropW(window,L"YANVY.Surface.Dark",reinterpret_cast<HANDLE>(INT_PTR(dark)));SetPropW(window,L"YANVY.Surface.Dpi",reinterpret_cast<HANDLE>(INT_PTR(dpi)));TrackSurface(window);InvalidateRect(window,nullptr,FALSE);}
-inline COLORREF Canvas(bool dark=false){return dark?RGB(18,26,35):RGB(245,248,250);}
+inline COLORREF Canvas(bool dark=false){return HighContrast()?GetSysColor(COLOR_WINDOW):dark?RGB(18,26,35):RGB(245,248,250);}
 inline void SurfaceButton(HDC dc,RECT rect,const wchar_t* text,HFONT font,int radius,const Palette& p,bool primary,bool disabled,bool pressed,bool hot,bool focus){
-  const bool dark=GetRValue(p.background)<80;
-  COLORREF fill=primary?(disabled?p.line:dark?(pressed?RGB(85,184,166):hot?RGB(139,228,212):p.accent):pressed?RGB(7,85,82):hot?RGB(9,111,105):p.accent):(pressed?p.selection:hot?p.hover:p.background);
+  const bool dark=GetRValue(p.background)<80,contrast=HighContrast();
+  COLORREF fill=primary?(disabled?p.line:contrast?p.accent:dark?(pressed?RGB(85,184,166):hot?RGB(139,228,212):p.accent):pressed?RGB(7,85,82):hot?RGB(9,111,105):p.accent):(pressed?p.selection:hot?p.hover:p.background);
+  if(contrast&&disabled){fill=p.background;primary=false;}
   Rounded(dc,rect,radius,fill,primary?fill:focus?p.accent:p.border);
   Label(dc,text,rect,font,disabled?p.muted:primary?p.badge_text:p.text,DT_CENTER);
   if(focus){InflateRect(&rect,-3,-3);FocusOutline(dc,rect,std::max(2,radius-2),primary?p.badge_text:p.accent);}

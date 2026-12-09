@@ -17,13 +17,13 @@
 namespace yanvy {
 namespace {
 enum {NavInput=101,NavAppearance,NavLearning,NavAbout,SaveButton,ResetButton,HelpButton,FontBox=112,ThemeBox,
-  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases,LearningFields,
+  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases,LearningFields,ShiftToggle,
   PhraseSearch=150,PhraseFilter,PhraseSort,PhrasePanel,PhraseSchemaLabel,PhraseSchema,PhraseCodeLabel,
   PhraseCode,PhraseTextLabel,PhraseText,PhraseFeedback,PhraseCancel,PhraseAction};
 struct Preferences {
   Appearance display;uint32_t schema=1,pinyin=1,double_schema=2;
-  bool learning=false,ordinary_fields=false;
-  bool Equals(const Preferences& other)const{return display.font_size==other.display.font_size&&display.theme==other.display.theme&&schema==other.schema&&pinyin==other.pinyin&&double_schema==other.double_schema&&learning==other.learning&&ordinary_fields==other.ordinary_fields;}
+  bool learning=false,ordinary_fields=false,shift_toggle=false;
+  bool Equals(const Preferences& other)const{return display.font_size==other.display.font_size&&display.theme==other.display.theme&&schema==other.schema&&pinyin==other.pinyin&&double_schema==other.double_schema&&learning==other.learning&&ordinary_fields==other.ordinary_fields&&shift_toggle==other.shift_toggle;}
 };
 enum class LearningWrite { preserve, change, only, reset, invalidate };
 bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,bool apply_input=false,
@@ -39,6 +39,7 @@ bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,b
       WritePrivateProfileStringW(L"display",L"theme",theme.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"input",L"schema",schema.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"input",L"pinyin_schema",pinyin.c_str(),temporary.c_str())&&WritePrivateProfileStringW(L"input",L"double_schema",double_schema.c_str(),temporary.c_str())&&
+      WritePrivateProfileStringW(L"input",L"shift_toggle",value.shift_toggle?L"1":L"0",temporary.c_str())&&
       WritePrivateProfileStringW(L"learning",L"ordinary_fields",value.ordinary_fields?L"1":L"0",temporary.c_str()));
   if(ok&&write_learning)ok=WritePrivateProfileStringW(L"learning",L"enabled",value.learning?L"1":L"0",temporary.c_str())!=FALSE;
   const bool learning_changed=learning==LearningWrite::invalidate||learning==LearningWrite::reset||
@@ -71,7 +72,7 @@ int ApplyInputScheme(const std::filesystem::path& install,const std::filesystem:
   if(!EnsureUserSettings(install,user))return ERROR_ACCESS_DENIED;
   Preferences value;value.display=ReadAppearance(user);value.schema=schema;
   value.pinyin=ReadPinyinSchemaPreference(user);value.double_schema=ReadDoubleSchemaPreference(user);
-  value.learning=LearningEnabled(user);value.ordinary_fields=LearningInOrdinaryFields(user);
+  value.learning=LearningEnabled(user);value.ordinary_fields=LearningInOrdinaryFields(user);value.shift_toggle=ShiftTogglesMode(user);
   if(schema){value.pinyin=schema;if(schema>=2)value.double_schema=schema;}
   return SavePreferences(user/L"settings.ini",value,true,LearningWrite::preserve)?ERROR_SUCCESS:ERROR_WRITE_FAULT;
 }
@@ -86,6 +87,25 @@ int PhrasePreview(HINSTANCE instance){
 #endif
 int PreferencesUI(HINSTANCE instance,int show,const std::filesystem::path& preview_root,bool demonstration,bool exercise){
   auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(initialized))return 1;SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);INITCOMMONCONTROLSEX common{sizeof(common),ICC_STANDARD_CLASSES|ICC_LISTVIEW_CLASSES};InitCommonControlsEx(&common);
+  // One settings window per user session. A second window would save stale
+  // values over the first one's changes, so a repeat launch focuses it instead.
+  HANDLE single=nullptr;
+  if(preview_root.empty()){
+    single=CreateMutexW(nullptr,TRUE,(L"Local\\YANVY.Settings."+UserSid()).c_str());
+    if(single&&GetLastError()==ERROR_ALREADY_EXISTS){
+      CloseHandle(single);
+      for(int i=0;i<20;++i){
+        if(HWND existing=FindWindowW(L"YANVY.Settings.rc1",nullptr)){
+          if(IsIconic(existing))ShowWindow(existing,SW_RESTORE);
+          SetForegroundWindow(existing);
+          break;
+        }
+        Sleep(50); // The first instance may still be creating its window.
+      }
+      CoUninitialize();return 0;
+    }
+  }
+  struct SingleGuard{HANDLE h;~SingleGuard(){if(h){ReleaseMutex(h);CloseHandle(h);}}} single_guard{single};
   if(preview_root.empty())MigrateLegacyUserData(UserDataRoot());
   View v;v.instance=instance;v.preview_root=preview_root;WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=Proc;wc.lpszClassName=L"YANVY.Settings.rc1";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassW(&wc);
   UINT dpi=FitSurfaceDpi(nullptr,GetDpiForSystem(),860,620);RECT rect{0,0,MulDiv(860,int(dpi),96),MulDiv(620,int(dpi),96)};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRectExForDpi(&rect,style,FALSE,0,dpi);
@@ -119,12 +139,19 @@ int PreferencesUI(HINSTANCE instance,int show,const std::filesystem::path& previ
     if(message.message==WM_KEYDOWN){
       const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
       const auto key=message.wParam;
+      if(key==VK_TAB&&!ctrl&&!(GetKeyState(VK_MENU)&0x8000)&&(message.hwnd==window||IsChild(window,message.hwnd))){
+        const HWND focus=GetFocus();
+        const bool dropped=focus&&(SendMessageW(focus,CB_GETDROPPEDSTATE,0,0)||SendMessageW(GetParent(focus),CB_GETDROPPEDSTATE,0,0));
+        if(!dropped&&v.MoveFocus((GetKeyState(VK_SHIFT)&0x8000)!=0))continue;
+      }
       if(key>='1'&&key<='4'&&ctrl){SendMessageW(window,WM_COMMAND,NavInput+key-'1',0);continue;}
       if(v.page==2){
         if(ctrl&&key=='F'&&!v.editing){SetFocus(v.phrase_search);SendMessageW(v.phrase_search,EM_SETSEL,0,-1);continue;}
         if(ctrl&&key=='S'&&v.editing){v.SavePhrase();continue;}
         if(key==VK_ESCAPE&&v.expanded&&!v.saving_phrase&&
             !SendMessageW(v.edit_schema,CB_GETDROPPEDSTATE,0,0)){
+          // Same rule as closing the window: unsaved edits need confirmation.
+          if(v.DetailChanged()&&MessageBoxW(window,L"放弃尚未保存的词句修改？",L"言舟 · 设置",MB_OKCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDOK)continue;
           v.CloseDetail(true);v.Sync();continue;
         }
         if(message.hwnd==v.phrase_list){
@@ -183,6 +210,25 @@ int PreferencesFixture(const std::filesystem::path& directory){
   if(!SavePreferences(ini,value,false,LearningWrite::preserve)||!LearningInOrdinaryFields(directory)||
       ApplyInputScheme(directory,directory,2)!=0||!LearningInOrdinaryFields(directory))return 41;
   value.ordinary_fields=false;
+  // Shift toggle: off by default, persists, and survives the scheme write.
+  if(ShiftTogglesMode(directory))return 45;
+  value.shift_toggle=true;
+  if(!SavePreferences(ini,value,false,LearningWrite::preserve)||!ShiftTogglesMode(directory)||
+      ApplyInputScheme(directory,directory,2)!=0||!ShiftTogglesMode(directory))return 46;
+  value.shift_toggle=false;
+  {
+    // A profile reached through a junction resolves to its plain local target.
+    const auto target=directory/L"junction-target",link=directory/L"junction-link";
+    std::filesystem::create_directories(target/L"YANVY");
+    wchar_t system[MAX_PATH]{};GetSystemDirectoryW(system,MAX_PATH);
+    const auto command=L"\"\""+std::wstring(system)+L"\\cmd.exe\" /d /c mklink /J \""+link.wstring()+L"\" \""+target.wstring()+L"\" >nul\"";
+    if(_wsystem(command.c_str())!=0||PlainLocalPath(link/L"YANVY"))return 42;
+    const auto resolved=ResolveLocalPath(link/L"YANVY");
+    if(resolved.empty()||!PlainLocalPath(resolved)||!std::filesystem::equivalent(resolved,target/L"YANVY"))return 43;
+    const auto pending=ResolveLocalPath(link/L"YANVY"/L"not-created-yet");
+    if(pending.empty()||pending.filename()!=L"not-created-yet")return 44;
+    RemoveDirectoryW(link.c_str());
+  }
   value.learning=false;if(!SavePreferences(ini,value,false,LearningWrite::only)||LearningEnabled(directory)||
       LearningRevision(directory)==learning_revision||ReadSchemaPreference(directory)!=2)return 19;
   value.learning=true;if(!SavePreferences(ini,value,true,LearningWrite::preserve)||LearningEnabled(directory))return 20;

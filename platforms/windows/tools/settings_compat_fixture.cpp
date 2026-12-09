@@ -4,6 +4,7 @@
 #define YANVY_MACHINE_STORE_FIXTURE
 #define YANVY_SETTINGS_COMPAT_FIXTURE
 #include "settings_compat.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -67,7 +68,15 @@ int wmain(int argc,wchar_t** argv){
     CloseHandle(retained);
     const auto unknown=yanvy::MachineRuntimeRoot(L"9.9.9");Check(SUCCEEDED(yanvy::PrepareMachineRuntime(unknown)),"create unlisted version fixture");
     Write(unknown/L"YANVY-TSF.dll","unlisted version");
-    Check(yanvy::RestoreMissingSettingsEntries(current,schedule)==S_OK&&!std::filesystem::exists(unknown/L"YANVY-Settings.exe"),"unlisted versions are not modified");
+    Check(yanvy::RestoreMissingSettingsEntries(current,schedule)==S_OK&&!std::filesystem::exists(unknown/L"YANVY-Settings.exe"),"newer builds are not modified");
+    // Superseded builds are discovered generically (no hand-kept version list).
+    const auto unlisted=yanvy::MachineRuntimeRoot(L"0.1.9-build.0.1.9.3");Check(SUCCEEDED(yanvy::PrepareMachineRuntime(unlisted)),"create unlisted older build fixture");
+    Write(unlisted/L"YANVY-TSF.dll","unlisted older TSF");
+    Check(yanvy::RestoreMissingSettingsEntries(current,schedule)==S_OK&&Read(unlisted/L"YANVY-Settings.exe")==Read(current/L"YANVY-Settings.exe"),"unlisted older build entry restored");
+    Check(DeleteFileW((unlisted/L"YANVY-Settings.exe").c_str())&&!scheduled.empty(),"remove own restored unlisted entry");
+    const auto superseded=yanvy::SupersededBuildDirectories(current);
+    Check(std::find(superseded.begin(),superseded.end(),unknown)==superseded.end()&&std::find(superseded.begin(),superseded.end(),current)==superseded.end()&&
+        std::find(superseded.begin(),superseded.end(),old)!=superseded.end()&&std::find(superseded.begin(),superseded.end(),unlisted)!=superseded.end(),"superseded set is strictly older protected builds");
     Check(SUCCEEDED(Dacl(current/L"YANVY-Settings.exe",L"(A;;FW;;;WD)")),"inject writable source ACL");
     Check(FAILED(yanvy::RestoreMissingSettingsEntries(current,schedule))&&FAILED(yanvy::SettingsForwardTarget(old,current,target)),"untrusted source runtime is rejected");
     Check(SUCCEEDED(Dacl(current/L"YANVY-Settings.exe")),"restore private source protection");

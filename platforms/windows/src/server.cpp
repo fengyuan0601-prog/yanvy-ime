@@ -7,6 +7,8 @@
 #include "version.hpp"
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <vector>
 #include <shellapi.h>
 #include <cwctype>
 
@@ -162,6 +164,83 @@ class EngineListeners {
     return slot.handle;
   }
 };
+// Low-integrity clients (sandboxed renderers) may type through the engine but
+// may never write or read personal phrases. Unknown integrity counts as low.
+bool ClientBelowMedium(HANDLE pipe) {
+  // The client connects at identification level; read its process token.
+  ULONG pid=0;
+  if(!GetNamedPipeClientProcessId(pipe,&pid)||!pid)return true;
+  HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+  if(!process)return true;
+  HANDLE token=nullptr;
+  const bool opened=OpenProcessToken(process,TOKEN_QUERY,&token)!=FALSE;
+  CloseHandle(process);
+  if(!opened)return true;
+  DWORD size=0;GetTokenInformation(token,TokenIntegrityLevel,nullptr,0,&size);
+  std::vector<BYTE> data(size?size:1);
+  const bool known=size&&GetTokenInformation(token,TokenIntegrityLevel,data.data(),size,&size);
+  CloseHandle(token);
+  if(!known)return true;
+  const auto label=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(data.data());
+  const DWORD rid=*GetSidSubAuthority(label->Label.Sid,*GetSidSubAuthorityCount(label->Label.Sid)-1);
+  return rid<SECURITY_MANDATORY_MEDIUM_RID;
+}
+// The sign-in entry is repaired only when it still names a YANVY broker whose
+// file no longer exists (an older removed version). A deleted entry is the
+// user's choice and stays deleted; the input method starts the engine on demand.
+void RepairStartupEntry() {
+  HKEY run=nullptr;
+  if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_QUERY_VALUE|KEY_SET_VALUE,&run)!=ERROR_SUCCESS)return;
+  wchar_t value[2048]{};DWORD bytes=sizeof(value)-sizeof(wchar_t),type=0;
+  if(RegQueryValueExW(run,L"YANVY",nullptr,&type,reinterpret_cast<BYTE*>(value),&bytes)==ERROR_SUCCESS&&type==REG_SZ){
+    int argc=0;auto argv=CommandLineToArgvW(value,&argc);
+    if(argv&&argc>=1){
+      const std::filesystem::path listed=argv[0];
+      std::error_code error;
+      const auto self=yanvy::ModuleDir()/L"YANVY-Server.exe";
+      if(_wcsicmp(listed.filename().c_str(),L"YANVY-Server.exe")==0&&!std::filesystem::exists(listed,error)&&!error&&
+          std::filesystem::exists(self,error)){
+        const auto repaired=L"\""+self.wstring()+L"\" --serve";
+        RegSetValueExW(run,L"YANVY",0,REG_SZ,reinterpret_cast<const BYTE*>(repaired.c_str()),DWORD((repaired.size()+1)*sizeof(wchar_t)));
+      }
+    }
+    if(argv)LocalFree(argv);
+  }
+  RegCloseKey(run);
+}
+// Older versions leave a deployed engine cache (about 15 MB) under the user
+// folder. Only the generated profile directories of other versions are
+// removed, only while no broker holds their lock, and never through a link.
+// Settings, local phrases and unknown files stay.
+bool ContainsLink(const std::filesystem::path& directory) {
+  std::error_code error;
+  if(GetFileAttributesW(directory.c_str())&FILE_ATTRIBUTE_REPARSE_POINT)return true;
+  for(std::filesystem::recursive_directory_iterator it(directory,std::filesystem::directory_options::none,error),end;!error&&it!=end;it.increment(error)){
+    const DWORD attributes=GetFileAttributesW(it->path().c_str());
+    if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_REPARSE_POINT))return true;
+  }
+  return bool(error);
+}
+void RemoveOldProfileCaches(const std::filesystem::path& user) {
+  std::error_code error;
+  for(std::filesystem::directory_iterator it(user,error),end;!error&&it!=end;it.increment(error)){
+    const auto name=it->path().filename().wstring();
+    const bool version=!name.empty()&&iswdigit(name[0])&&name.find(L'.')!=std::wstring::npos&&
+        name.find_first_not_of(L"0123456789.-abcdefghijklmnopqrstuvwxyz")==std::wstring::npos;
+    if(!version||name==yanvy::kVersion||!yanvy::PlainLocalPath(it->path()))continue;
+    std::error_code kind;if(!std::filesystem::is_directory(it->path(),kind)||kind)continue;
+    yanvy::FileLease lease;
+    if(lease.Acquire(it->path()/L"profile.lock",true,0)!=ERROR_SUCCESS)continue;
+    {
+      const auto target=it->path()/L"profile";std::error_code ignored;
+      if(std::filesystem::is_directory(target,ignored)&&!ContainsLink(target))std::filesystem::remove_all(target,ignored);
+    }
+    lease.Release();
+    std::error_code ignored;
+    std::filesystem::remove(it->path()/L"profile.lock",ignored);
+    std::filesystem::remove(it->path(),ignored); // Only succeeds when empty.
+  }
+}
 int Serve(const std::filesystem::path& test_profile = {}) {
   const auto sid = yanvy::UserSid();
   if (sid.empty()) return 2;
@@ -191,10 +270,10 @@ int Serve(const std::filesystem::path& test_profile = {}) {
   int result = 0;
   try {
     const auto root = yanvy::ModuleDir();
-    const auto data_root=yanvy::InstalledDataRoot(root);
+    const auto data_root=yanvy::EngineDataRoot(root);
     if(data_root.empty())throw std::runtime_error("Invalid installed data location.");
     auto user=yanvy::UserDataRoot();
-    if(test_profile.empty())yanvy::MigrateLegacyUserData(user);
+    if(test_profile.empty()){yanvy::MigrateLegacyUserData(user);RepairStartupEntry();}
     auto profile=test_profile.empty()?user/yanvy::kVersion/L"profile":test_profile;
     if(test_profile.empty()&&user.empty())throw std::runtime_error("User data directory unavailable.");
     const auto profile_parent=profile.parent_path();
@@ -203,10 +282,25 @@ int Serve(const std::filesystem::path& test_profile = {}) {
     yanvy::FileLease profile_lock;
     if(profile_lock.Acquire(profile_parent/L"profile.lock",true,30000)!=ERROR_SUCCESS)
       throw std::runtime_error("Cannot lock user profile.");
-    yanvy::PrepareUserProfile(data_root,profile);
-    ime::Engine rime((data_root / L"data").u8string(), profile.u8string());
+    // A chosen dictionary that fails trusted-data verification (changed by
+    // another account, partly removed) falls back to the protected copy beside
+    // the program, which only administrators can change.
+    std::unique_ptr<ime::Engine> loaded;
+    try{
+      yanvy::PrepareUserProfile(data_root,profile);
+      loaded=std::make_unique<ime::Engine>((data_root / L"data").u8string(), profile.u8string());
+    }catch(...){
+      std::error_code error;
+      if(data_root==root||!std::filesystem::is_directory(root/L"data",error)||error)throw;
+      // The same user profile is verified against the protected source, so an
+      // altered user patch is still refused rather than bypassed.
+      yanvy::PrepareUserProfile(root,profile);
+      loaded=std::make_unique<ime::Engine>((root / L"data").u8string(), profile.u8string());
+    }
+    ime::Engine& rime=*loaded;
     yanvy::PersonalizedEngine engine(rime,test_profile.empty()?user:test_profile.parent_path());
     profile_lock.Release();
+    if(test_profile.empty())RemoveOldProfileCaches(user);
     // Windows owns the input indicator and the TSF Chinese/English button.
     // The engine must not create a second, independent notification icon.
     LegacyBridges bridges{stop};
@@ -229,6 +323,8 @@ int Serve(const std::filesystem::path& test_profile = {}) {
         yanvy::Response r;
         if (yanvy::Transfer(pipe, &q, sizeof(q), false, 1000) &&
             q.magic == yanvy::kMagic && q.version == yanvy::kProtocol && q.schema < ime::kSchemaCount) {
+          if(q.modifiers&(yanvy::kLearningAllowed|yanvy::kManualPhrasesAllowed)&&ClientBelowMedium(pipe))
+            q.modifiers&=~(yanvy::kLearningAllowed|yanvy::kManualPhrasesAllowed);
           try {
             const bool owns = IsEqualGUID(q.owner, owner);
             if (q.op == yanvy::Op::OpenSettings) {
@@ -289,6 +385,9 @@ int Serve(const std::filesystem::path& test_profile = {}) {
 }
 }
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+  // rime.dll is loaded from the module directory by the import table; the
+  // remaining system DLLs come only from System32.
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
   int argc = 0;
   auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const std::wstring option = argc > 1 ? argv[1] : L"--serve";

@@ -37,7 +37,12 @@ def main():
     result = prepare(target)
     if ctypes.windll.shell32.IsUserAnAdmin():
         assert result == 740 and not target.exists(), 'elevated data worker must reject before writing'
-        print('Elevated data-worker rejection PASS; medium-token reuse scenarios SKIP')
+        # CI starts this test through YANVY-Unelevated-Fixture; skipping the
+        # medium-token scenarios is an explicit local opt-out only.
+        if os.environ.get('YANVY_ALLOW_ELEVATED_SKIP') != '1':
+            raise SystemExit('Elevated data-worker rejection PASS, but the medium-token reuse scenarios did not run: '
+                             'start this test through YANVY-Unelevated-Fixture (or set YANVY_ALLOW_ELEVATED_SKIP=1)')
+        print('Elevated data-worker rejection PASS; medium-token reuse scenarios SKIP (YANVY_ALLOW_ELEVATED_SKIP=1)')
         return
     assert result == 0, ('new data extraction', result)
     files = snapshot(target)

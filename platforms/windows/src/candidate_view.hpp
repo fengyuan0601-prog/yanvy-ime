@@ -17,9 +17,16 @@ class CandidateView {
   int HitTest(POINT point,RECT bounds) const;
   bool HitSchema(POINT point,RECT bounds) const;
   bool Dark() const { return dark_; }
+  std::wstring AccessibleText() const;
  private:
   int D(int dip) const { return MulDiv(dip,int(dpi_),96); }
   int RowsTop() const;
+  // Header row: the code being typed (or the brand when idle) on the left,
+  // the scheme and 中/英 chips on the right. One row keeps the popup compact.
+  int HeaderHeight() const { return std::max(D(36),D(font_size_+16)); }
+  RECT ModeChip(RECT bounds) const;
+  RECT SchemaChip(RECT bounds) const;
+  int T(int dip) const;
   int RowHeight() const { return D(std::max(30,font_size_+14)); }
   int Height() const;
   int row_heights_[10]{};

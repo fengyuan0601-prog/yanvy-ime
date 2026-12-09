@@ -2,6 +2,7 @@
 // No product registration, UAC prompt or data extraction. The only child is
 // this fixture, launched through Explorer and checked using an exclusive pipe.
 #include "../src/installer_startup.hpp"
+#include "../src/install_registry.hpp"
 #include <shellapi.h>
 #include <string>
 #include <iostream>
@@ -29,6 +30,18 @@ int wmain(){
       OrdinaryInstallerToken({false,true,SECURITY_MANDATORY_MEDIUM_RID,1})||
       OrdinaryInstallerToken({false,false,SECURITY_MANDATORY_LOW_RID,1}))return 4;
   InstallerToken own;if(FAILED(ReadInstallerToken(GetCurrentProcess(),own)))return 10;
+  // Downgrade protection: release order (SemVer prerelease rules plus the
+  // optional -build.a.b.c.d suffix). Same build is a repair, never a downgrade.
+  {
+    const auto order=[](const wchar_t* a,const wchar_t* b){ReleaseIdentity x,y;if(!ParseReleaseIdentity(a,x)||!ParseReleaseIdentity(b,y))return 99;return CompareReleaseIdentity(x,y);};
+    if(order(L"0.2.3-rc.1",L"0.2.3")>=0||order(L"0.2.3",L"0.2.2-build.0.2.2.4")<=0||order(L"0.2.2-build.0.2.2.2",L"0.2.2-build.0.2.2.4")>=0||
+        order(L"0.2.1-rc.2",L"0.2.1-rc.10")>=0||order(L"0.1.6",L"0.2.0-beta.2")>=0||order(L"0.2.3-rc.1",L"0.2.3-rc.1")!=0||
+        order(L"0.2.3-beta",L"0.2.3-rc.1")>=0||order(L"1.0.0",L"0.99.99")<=0||order(L"0.2",L"0.2.0")!=99||order(L"0.2.0-",L"0.2.0")!=99)return 11;
+    if(CheckInstallOrder(L"C:\\Program Files\\YANVY\\0.2.4",L"0.2.4",L"0.2.3-rc.1")!=kDowngradeRefused||
+        CheckInstallOrder(L"C:\\Program Files\\YANVY\\0.2.3-rc.1",L"0.2.3-rc.1",L"0.2.3-rc.1")!=0||
+        CheckInstallOrder(L"C:\\Program Files\\YANVY\\0.2.2",L"0.2.2",L"0.2.3-rc.1")!=0||
+        CheckInstallOrder(L"",L"",L"0.2.3-rc.1")!=0)return 12;
+  }
   if(policy_only){std::cout<<"Ordinary/elevated/restricted token policy and real process token query: PASS\n";return 0;}
   HANDLE pipe=CreateNamedPipeW(Pipe().c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE|FILE_FLAG_OVERLAPPED,
       PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,4,4,0,nullptr);

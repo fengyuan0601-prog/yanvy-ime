@@ -37,7 +37,14 @@ int wmain(int argc,wchar_t** argv){
   if(!base.is_absolute()||base.lexically_normal()!=base||base==base.root_path()||std::filesystem::exists(base))return 2;
   const auto full=base/L"中文 旧目录";Populate(full);
   DWORD result=yanvy::CleanupUserInstallation(full,false);
-  if(result==ERROR_ELEVATION_REQUIRED){std::cout<<"elevated token correctly refused; ordinary-user cleanup cases SKIP (medium token required)\n";return 0;}
+  if(result==ERROR_ELEVATION_REQUIRED){
+    // CI runs this fixture through YANVY-Unelevated-Fixture. A skip is only an
+    // explicit local opt-out, never a silent pass.
+    wchar_t allow[8]{};
+    const bool opted_out=GetEnvironmentVariableW(L"YANVY_ALLOW_ELEVATED_SKIP",allow,8)&&std::wstring(allow)==L"1";
+    std::cout<<"elevated token correctly refused; ordinary-user cleanup cases "<<(opted_out?"SKIP (YANVY_ALLOW_ELEVATED_SKIP=1)":"NOT RUN: start through YANVY-Unelevated-Fixture")<<'\n';
+    return opted_out?0:20;
+  }
   if(result!=0||std::filesystem::exists(full/L"YANVY-Server.exe")||std::filesystem::exists(full/L"data"/L"default.yaml")||
       !std::filesystem::exists(full/L"settings.ini")||!std::filesystem::exists(full/L"private"/L"custom.txt"))return 3;
   if(yanvy::CleanupUserInstallation(full,false)!=0)return 16;
@@ -69,6 +76,34 @@ int wmain(int argc,wchar_t** argv){
   const auto guard_root=base/L"held";std::filesystem::create_directory(guard_root);std::vector<yanvy::CleanupDirectory> guards;
   if(yanvy::GuardCleanupDirectory(guard_root,true,guards)!=0||MoveFileExW(guard_root.c_str(),(base/L"moved").c_str(),0))return 14;
   if(yanvy::CleanupUserInstallation(base/L"never-existed",false)!=0)return 15;
-  std::cout<<"ordinary-user exact cleanup, data-only scope, unknown/settings preservation, malformed/missing marker, locked retry, junction and rename protection PASS\n";
+  // Per-release engine caches under <user data>\<release>\profile.
+  const auto users=base/L"user-data";
+  const auto cache=[&](const wchar_t* release){
+    const auto root=users/release;
+    Write(root/L"profile.lock","");Write(root/L"profile"/L"user.yaml","generated\n");Write(root/L"profile"/L"installation.yaml","generated\n");
+    Write(root/L"profile"/L"default.custom.yaml","fixed policy\n");Write(root/L"profile"/L"build"/L"wubi86.table.bin","cache\n");
+    Write(root/L"profile"/L"build"/L"default.yaml","cache\n");return root;
+  };
+  const auto older=cache(L"0.2.1"),older_build=cache(L"0.2.2-build.0.2.2.4"),older_rc=cache(L"0.2.3-rc.0"),current=cache(L"0.2.3-rc.1"),
+      newer=cache(L"0.2.3"),newest=cache(L"9.9.9");
+  Write(older_build/L"profile"/L"notes.txt","unknown user file\n");
+  Write(users/L"settings.ini","preserve settings\n");Write(users/L"not-a-release"/L"profile.lock","");
+  const auto linked_release=users/L"0.1.9";
+  if(!Junction(linked_release,older_rc))return 21;
+  HANDLE held=CreateFileW((older/L"profile"/L"build"/L"wubi86.table.bin").c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  if(held==INVALID_HANDLE_VALUE)return 22;
+  result=yanvy::CleanupUserProfileCaches(users,L"0.2.3-rc.1",false);CloseHandle(held);
+  if(result!=ERROR_SHARING_VIOLATION||!std::filesystem::exists(older/L"profile"/L"build"/L"wubi86.table.bin"))return 23;
+  if(yanvy::CleanupUserProfileCaches(users,L"0.2.3-rc.1",false)!=0)return 24;
+  if(std::filesystem::exists(older)||std::filesystem::exists(older_rc))return 25;
+  if(!std::filesystem::exists(older_build/L"profile"/L"notes.txt")||std::filesystem::exists(older_build/L"profile"/L"user.yaml")||std::filesystem::exists(older_build/L"profile.lock"))return 26;
+  if(!std::filesystem::exists(current/L"profile"/L"build"/L"wubi86.table.bin")||!std::filesystem::exists(newer/L"profile.lock")||
+      !std::filesystem::exists(newest/L"profile"/L"user.yaml"))return 27;
+  if(!std::filesystem::exists(users/L"settings.ini")||!std::filesystem::exists(users/L"not-a-release"/L"profile.lock")||
+      GetFileAttributesW(linked_release.c_str())==INVALID_FILE_ATTRIBUTES)return 28;
+  if(yanvy::CleanupUserProfileCaches(users,L"0.2.3-rc.1",true)!=0||std::filesystem::exists(current)||!std::filesystem::exists(newer/L"profile.lock"))return 29;
+  if(yanvy::CleanupUserProfileCaches(users,L"not a version",false)!=ERROR_INVALID_PARAMETER)return 30;
+  if(yanvy::CleanupUserProfileCaches(base/L"no-user-data",L"0.2.3-rc.1",true)!=0)return 31;
+  std::cout<<"ordinary-user exact cleanup, data-only scope, unknown/settings preservation, malformed/missing marker, locked retry, junction and rename protection, superseded per-release cache cleanup PASS\n";
   return 0;
 }

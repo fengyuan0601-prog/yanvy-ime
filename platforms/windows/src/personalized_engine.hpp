@@ -231,8 +231,12 @@ class PersonalizedEngine {
       if(personal&&Schema()==0&&was_at_end&&code.size()==3&&
           modifiers==0&&key>='a'&&key<='z'){
         auto full_code=code+static_cast<char>(key);
-        const auto entries=learning_.Suggest(0,full_code);
-        finalize_wubi=std::none_of(entries.begin(),entries.end(),[&](const auto& entry){return automatic||entry.manual;});
+        // An unreadable store (other account, restored backup, corruption)
+        // must fall back to the fixed candidates, never fail the key.
+        try{
+          const auto entries=learning_.Suggest(0,full_code);
+          finalize_wubi=std::none_of(entries.begin(),entries.end(),[&](const auto& entry){return automatic||entry.manual;});
+        }catch(...){finalize_wubi=true;}
       }
       raw_ = engine_.Key(key, int(modifiers),finalize_wubi);
       if (!shown.empty() && !fixed.empty() && shown != fixed &&

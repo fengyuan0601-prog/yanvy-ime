@@ -166,6 +166,19 @@ int wmain(int argc,wchar_t** argv){
     auto encrypted=Read(data.File());{std::ofstream f(data.File(),std::ios::binary);f<<"corrupted-synthetic-snapshot";}
     Check(!data.Remember(1,"ceshi",u8"测试用语"),"corrupt data cannot be silently overwritten");
     Check(Read(data.File())=="corrupted-synthetic-snapshot","failed write preserves corrupt snapshot for user action");
+    {
+      // An unreadable store (restored backup, other account) falls back to
+      // the fixed candidates in every scheme, including Wubi's fourth key.
+      ime::Engine rime(shared.u8string(),profile.u8string());yanvy::PersonalizedEngine engine(rime,root);
+      engine.SelectSchema("wubi86");ime::Snapshot s;
+      for(char c:std::string("wqvb"))s=engine.Key(c,yanvy::kLearningAllowed).state;
+      Check(s.handled&&!s.candidates.empty(),"corrupt store keeps Wubi fourth-key candidates");
+      s=engine.Key('g',yanvy::kLearningAllowed).state;
+      Check(s.handled&&!s.commit.empty()&&s.input=="g","corrupt store keeps Wubi auto-commit");
+      engine.SelectSchema("pinyin_simp");s={};
+      for(char c:std::string("nihao"))s=engine.Key(c,yanvy::kLearningAllowed).state;
+      Check(!s.candidates.empty()&&s.candidates[0]==u8"你好","corrupt store shows fixed pinyin candidates");
+    }
     auto orphan=data.Directory()/L"pending-{E9FDF78B-B2F2-45BE-8E86-5FD7C300EBB0}.dat";
     {std::ofstream f(orphan,std::ios::binary);f.write(encrypted.data(),std::streamsize(encrypted.size()));}
     {std::ofstream f(data.Directory()/L"notes.txt");f<<"synthetic unrelated file";}

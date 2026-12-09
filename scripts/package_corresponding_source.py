@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Bundle committed YANVY and pinned upstream sources alongside the Windows test binary."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,6 +30,14 @@ BOOST_192_SHA256="57f2ded2390068a44d88748425067e01a8c285257a4d9611d04ade9d8ec686
 
 def head(repo):
     return subprocess.check_output(["git","rev-parse","HEAD"],cwd=repo,text=True).strip()
+
+def fixed_entry(name,epoch,compress_type=zipfile.ZIP_DEFLATED):
+    """Archive member stamped with the source time (SOURCE_DATE_EPOCH or commit)."""
+    stamp=datetime.fromtimestamp(max(epoch,315532800),timezone.utc)
+    info=zipfile.ZipInfo(name,date_time=stamp.timetuple()[:6])
+    info.compress_type=compress_type
+    info.external_attr=0o644<<16
+    return info
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -52,6 +63,8 @@ def main():
     if hashlib.sha256(a.boost_archive.read_bytes()).hexdigest()!=manifest["boost_source_sha256"]:
         raise SystemExit("Boost source archive digest mismatch.")
     commit=head(ROOT)
+    epoch=int(os.environ.get("SOURCE_DATE_EPOCH") or
+              subprocess.check_output(["git","log","-1","--format=%ct",commit],cwd=ROOT,text=True).strip())
     components=[(ROOT,"yanvy-ime/",commit)]
     for relative,expected in pins.items():
         repo=a.librime_root/relative
@@ -73,10 +86,11 @@ def main():
                             raise ValueError("Unexpected archive path")
                         info.filename=prefix+name
                         out.writestr(info,src.read(name))
-            out.write(a.boost_archive,"dependencies/"+a.boost_archive.name,compress_type=zipfile.ZIP_STORED)
+            with a.boost_archive.open("rb") as source,out.open(fixed_entry("dependencies/"+a.boost_archive.name,epoch,zipfile.ZIP_STORED),"w",force_zip64=True) as target:
+                shutil.copyfileobj(source,target,1<<20)
             records={"version":VERSION,"yanvy_commit":commit,"rime_sdk":manifest,
                      "components":[{"path":prefix,"commit":revision} for _,prefix,revision in components]}
-            out.writestr("SOURCE-MANIFEST.json",json.dumps(records,indent=2)+"\n")
+            out.writestr(fixed_entry("SOURCE-MANIFEST.json",epoch),json.dumps(records,indent=2)+"\n")
             rebuild=(
                 "librime/ contains Rime 1.10.0 and the four pinned dependencies built into the DLL.\n"
                 "dependencies/ contains the Boost 1.92.0 source archive for the recorded UCRT64 build.\n"
@@ -85,7 +99,7 @@ def main():
                 if a.rime_build else
                 "librime/ contains Rime 1.10.0, the SDK's optional plugins, Lua and pinned dependencies.\n"
                 "dependencies/ contains Boost 1.84.0. Use the upstream build.bat and the recorded plugins.\n")
-            out.writestr("README-CORRESPONDING-SOURCE.txt",
+            out.writestr(fixed_entry("README-CORRESPONDING-SOURCE.txt",epoch),
                 f"YANVY {VERSION} Windows corresponding sources\n\n"
                 "Keep this source archive with the installer when redistributing.\n"
                 "yanvy-ime/ contains all committed platform, engine adapter, installer scripts,\n"

@@ -2,15 +2,33 @@
 #include "candidate.hpp"
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <oleacc.h>
 
 namespace yanvy {
+namespace {
+// Declared locally so the TSF module needs no extra import library.
+constexpr CLSID kAccPropServices{0xb5f8350b,0x0548,0x48b1,{0xa6,0xee,0x88,0xbd,0x00,0xb4,0xa5,0xe7}};
+constexpr IID kIAccPropServices{0x6e26e776,0x04f0,0x495d,{0x80,0xe4,0x33,0x30,0x35,0x2e,0x31,0x69}};
+constexpr GUID kLiveSetting{0xc12bcd8e,0x2a8e,0x4950,{0x8a,0xe7,0x36,0x25,0x11,0x1d,0x58,0xeb}};
+constexpr DWORD kLiveRegionChanged=0x8019; // EVENT_OBJECT_LIVEREGIONCHANGED
+// The popup never takes focus, so screen readers learn about it as a polite
+// live region whose name is the current code and candidate list.
+void MarkLiveRegion(HWND window){
+  IAccPropServices* services=nullptr;
+  if(FAILED(CoCreateInstance(kAccPropServices,nullptr,CLSCTX_INPROC_SERVER,kIAccPropServices,reinterpret_cast<void**>(&services)))||!services)return;
+  VARIANT polite{};polite.vt=VT_I4;polite.lVal=1;
+  services->SetHwndProp(window,DWORD(OBJID_CLIENT),CHILDID_SELF,kLiveSetting,polite);
+  services->Release();
+}
+}
 CandidateWindow::~CandidateWindow(){
   if(window_)DestroyWindow(window_);
   if(module_)UnregisterClassW(L"YANVY.Candidates.rc3",module_);
 }
 void CandidateWindow::Hide(){
   hover_=-1;
-  if(window_){KillTimer(window_,1);ShowWindow(window_,SW_HIDE);}
+  // The spoken name holds typed text only while the popup is visible.
+  if(window_){KillTimer(window_,1);ShowWindow(window_,SW_HIDE);SetWindowTextW(window_,L"言舟候选");}
 }
 void CandidateWindow::Update(HINSTANCE module,Appearance appearance,const Response& state,
     uint32_t schema,bool ascii,RECT caret,bool transient,std::function<void(int)> select,std::function<void()> configure){
@@ -25,6 +43,7 @@ void CandidateWindow::Update(HINSTANCE module,Appearance appearance,const Respon
     window_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,wc.lpszClassName,L"言舟候选",
         WS_POPUP,caret.left,caret.bottom,280,240,nullptr,nullptr,module,this);
     SetThreadDpiAwarenessContext(old);
+    if(window_)MarkLiveRegion(window_);
   }
   if(!window_)return;
   Place(GetDpiForWindow(window_));
@@ -55,6 +74,13 @@ void CandidateWindow::Place(UINT dpi){
     if(!SetWindowRgn(window_,region,TRUE))DeleteObject(region);
   }
   InvalidateRect(window_,nullptr,FALSE);
+  const auto spoken=view_.AccessibleText();
+  wchar_t current[1024]{};GetWindowTextW(window_,current,int(std::size(current)));
+  if(spoken!=current){
+    SetWindowTextW(window_,spoken.c_str());
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,window_,OBJID_CLIENT,CHILDID_SELF);
+    NotifyWinEvent(kLiveRegionChanged,window_,OBJID_CLIENT,CHILDID_SELF);
+  }
   SetThreadDpiAwarenessContext(old_dpi);
 }
 void CandidateWindow::Paint(){

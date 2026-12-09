@@ -93,13 +93,62 @@ Var UninstallScratch
   Pop $R1
   Pop $R0
 !macroend
-!macro RemovePackageFile Path
-  ${If} $UninstallScratch != ""
-    Delete "${Path}"
-  ${Else}
-    Delete /REBOOTOK "${Path}"
+; Removes superseded build directories under Program Files\YANVY (exact
+; files only, see setup.cpp). 3010 means some files wait for a restart.
+!macro SweepOldBuilds
+  ClearErrors
+  !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --sweep-old-builds --machine' $0
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == 3010
+    SetRebootFlag true
   ${EndIf}
 !macroend
+; Uninstall: a file briefly held by a scanner or indexer is retried; a file
+; still locked is renamed into the protected scratch directory and queued for
+; deletion at restart (or queued in place if it cannot be renamed). Anything
+; that can be neither removed nor queued is reported as a cleanup warning
+; instead of being silently left behind.
+Var RetiredSerial
+!macro RemovePackageFile Path
+  !ifdef __UNINSTALL__
+    Push "${Path}"
+    Call un.RemovePackageFile
+  !else
+    Delete /REBOOTOK "${Path}"
+  !endif
+!macroend
+Function un.RemovePackageFile
+  Exch $R0
+  Push $R1
+  IfFileExists "$R0" 0 remove_done
+  StrCpy $R1 0
+  remove_retry:
+    ClearErrors
+    Delete "$R0"
+    IfFileExists "$R0" 0 remove_done
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 5 remove_queue
+    Sleep 200
+    Goto remove_retry
+  remove_queue:
+    IntOp $RetiredSerial $RetiredSerial + 1
+    ClearErrors
+    Rename "$R0" "$UninstallScratch\retired-file-$RetiredSerial"
+    ${IfNot} ${Errors}
+      StrCpy $R0 "$UninstallScratch\retired-file-$RetiredSerial"
+    ${EndIf}
+    ; Delete /REBOOTOK sets the reboot flag even when Windows refuses to queue
+    ; the file, so queue it directly and report a refusal as a warning.
+    System::Call 'kernel32::MoveFileExW(w R0, p 0, i 4) i .R1'
+    ${If} $R1 == 0
+      StrCpy $CleanupWarning 1
+    ${Else}
+      SetRebootFlag true
+    ${EndIf}
+  remove_done:
+  Pop $R1
+  Pop $R0
+FunctionEnd
 
 Function .onInit
   ReadEnvStr $0 "YANVY_SETUP_TEMP_READY"
@@ -389,6 +438,9 @@ Section "言舟 Windows 输入法"
       StrCpy $CleanupWarning 1
     ${EndIf}
   ${EndIf}
+  ${If} $CleanupWarning == 0
+    !insertmacro SweepOldBuilds
+  ${EndIf}
   ; Retained old TSF instances still call their original settings path. Only
   ; after the new installation is committed and old cleanup has finished,
   ; restore missing fixed entry points from this trusted settings executable.
@@ -582,6 +634,9 @@ Section "Uninstall"
   !insertmacro RunBackground '"$INSTDIR\YANVY-Server.exe" --stop' $0
   Sleep 600
   !insertmacro RunBackground '"$INSTDIR\YANVY-Setup.exe" --prune-installer-seed --machine "$INSTDIR"' $0
+  ; Empty or exact-file shells of older builds (never registered, never
+  ; COM-referenced) are removed too; locked files are queued for restart.
+  !insertmacro SweepOldBuilds
   ; Queue deletion only for retired names in the protected scratch directory.
   ReadEnvStr $UninstallScratch "TEMP"
   StrCpy $CleanupWarning 0
@@ -590,10 +645,10 @@ Section "Uninstall"
       ClearErrors
       Rename "$INSTDIR\${File}" "$UninstallScratch\retired-${File}"
       ${If} ${Errors}
-        Delete "$INSTDIR\${File}"
-        ${If} ${FileExists} "$INSTDIR\${File}"
-          StrCpy $CleanupWarning 1
-        ${EndIf}
+        ; Not renamable: queue the exact file in place for restart. Only a
+        ; file that can be neither removed nor queued is reported.
+        Push "$INSTDIR\${File}"
+        Call un.RemovePackageFile
       ${Else}
         Delete /REBOOTOK "$UninstallScratch\retired-${File}"
       ${EndIf}
@@ -608,33 +663,31 @@ Section "Uninstall"
   !insertmacro RetireLoadedModule "YANVY-Check-x86.exe"
   !insertmacro RetireLoadedModule "Uninstall.exe"
   !insertmacro RetireLoadedModule "Uninstall-core.exe"
-  IfRebootFlag 0 +2
-    RMDir /REBOOTOK "$UninstallScratch"
   !include "${STAGE}-uninstall.nsh"
-  Delete "$INSTDIR\installation.ini"
+  !insertmacro RemovePackageFile "$INSTDIR\installation.ini"
   ; Remove only engine-generated fixed cache names; preserve unknown files
   ; and any manually-created settings.ini in the installation directory.
-  Delete "$INSTDIR\profile\user.yaml"
-  Delete "$INSTDIR\profile\installation.yaml"
-  Delete "$INSTDIR\profile\build\default.yaml"
-  Delete "$INSTDIR\profile\build\wubi86.schema.yaml"
-  Delete "$INSTDIR\profile\build\pinyin_simp.schema.yaml"
-  Delete "$INSTDIR\profile\build\stroke.schema.yaml"
-  Delete "$INSTDIR\profile\build\wubi86.table.bin"
-  Delete "$INSTDIR\profile\build\wubi86.prism.bin"
-  Delete "$INSTDIR\profile\build\wubi86.reverse.bin"
-  Delete "$INSTDIR\profile\build\pinyin_simp.table.bin"
-  Delete "$INSTDIR\profile\build\pinyin_simp.prism.bin"
-  Delete "$INSTDIR\profile\build\pinyin_simp.reverse.bin"
-  Delete "$INSTDIR\profile\build\stroke.table.bin"
-  Delete "$INSTDIR\profile\build\stroke.prism.bin"
-  Delete "$INSTDIR\profile\build\stroke.reverse.bin"
-  Delete "$INSTDIR\profile\build\double_pinyin_flypy.schema.yaml"
-  Delete "$INSTDIR\profile\build\double_pinyin_flypy.prism.bin"
-  Delete "$INSTDIR\profile\build\double_pinyin.schema.yaml"
-  Delete "$INSTDIR\profile\build\double_pinyin.prism.bin"
-  Delete "$INSTDIR\profile\build\double_pinyin_mspy.schema.yaml"
-  Delete "$INSTDIR\profile\build\double_pinyin_mspy.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\user.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\installation.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\default.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\wubi86.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\pinyin_simp.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\stroke.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\wubi86.table.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\wubi86.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\wubi86.reverse.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\pinyin_simp.table.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\pinyin_simp.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\pinyin_simp.reverse.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\stroke.table.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\stroke.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\stroke.reverse.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin_flypy.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin_flypy.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin.prism.bin"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin_mspy.schema.yaml"
+  !insertmacro RemovePackageFile "$INSTDIR\profile\build\double_pinyin_mspy.prism.bin"
   RMDir "$INSTDIR\profile\build"
   RMDir "$INSTDIR\profile"
   Delete "$SMPROGRAMS\言舟 YANVY\言舟设置.lnk"
@@ -643,7 +696,16 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\言舟 YANVY\卸载.lnk"
   RMDir "$SMPROGRAMS\言舟 YANVY"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\YANVY"
+  ; Directories last: restart-queued file deletions must run before them.
+  IfRebootFlag 0 uninstall_dirs_now
+    RMDir /REBOOTOK "$INSTDIR\profile\build"
+    RMDir /REBOOTOK "$INSTDIR\profile"
+    RMDir /REBOOTOK "$UninstallScratch"
+    RMDir /REBOOTOK "$INSTDIR"
+    Goto uninstall_dirs_done
+  uninstall_dirs_now:
   RMDir "$INSTDIR"
+  uninstall_dirs_done:
   ${If} $CleanupWarning != 0
     SetErrorLevel 33
     Goto uninstall_done

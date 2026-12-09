@@ -84,7 +84,28 @@ int wmain(int argc,wchar_t** argv) {
   if(SUCCEEDED(yanvy::ValidateMachineRuntime(runtime)))return 20;
   if(!RemoveDirectoryW(link.c_str())||!std::filesystem::exists(outside/L"keep.txt"))return 21;
   if(FAILED(yanvy::ValidateMachineRuntime(runtime)))return 22;
-  std::cout<<"Machine store path, file ACL, existing-root ACL, ancestor DELETE_CHILD, junction checks PASS\n";
+  // Reinstall after an uninstall that queued restart deletions: only delete
+  // operations inside the target build are cancelled; renames, other builds
+  // and look-alike prefixes are kept (pure filter; no registry is touched).
+  {
+    const std::vector<std::wstring> pending{
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3\\YANVY-TSF.dll",L"",
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3",L"",
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3-rc.1\\rime.dll",L"",
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3\\a.tmp",L"!\\??\\C:\\Program Files\\YANVY\\0.2.3\\b.tmp",
+      L"\\??\\C:\\Windows\\Temp\\other.dll",L"",
+      L"",L""};
+    bool changed=false;
+    const auto kept=yanvy::WithoutPendingDeletesUnder(pending,L"C:\\Program Files\\YANVY\\0.2.3",changed);
+    const std::vector<std::wstring> expected{
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3-rc.1\\rime.dll",L"",
+      L"\\??\\C:\\Program Files\\YANVY\\0.2.3\\a.tmp",L"!\\??\\C:\\Program Files\\YANVY\\0.2.3\\b.tmp",
+      L"\\??\\C:\\Windows\\Temp\\other.dll",L""};
+    if(!changed||kept!=expected)return 23;
+    yanvy::WithoutPendingDeletesUnder(expected,L"C:\\Program Files\\YANVY\\0.2.3",changed);
+    if(changed)return 24;
+  }
+  std::cout<<"Machine store path, file ACL, existing-root ACL, ancestor DELETE_CHILD, junction, pending-delete filter checks PASS\n";
   // Evidence remains in the explicit fixture directory. Never recursively
   // remove caller-provided directories or reset production ACLs.
   return 0;

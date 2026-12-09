@@ -181,7 +181,37 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     InterlockedIncrement(&host_diagnostics.test_down);
 #endif
     if (!eaten) return E_POINTER;
+    ObserveShiftDown(context,key,lp);
     *eaten = Interested(context,key,lp); return S_OK;
+  }
+  void ObserveShiftDown(ITfContext* context, WPARAM key, LPARAM lp) {
+    if (key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT) {
+      if (lp & (LPARAM(1) << 30)) return; // Auto-repeat keeps the first press.
+      RefreshPreference();
+      shift_armed_ = shift_toggle_ && manager_ && !Disabled(context) && !Down(VK_CONTROL) && !Down(VK_MENU) &&
+          !Down(VK_LWIN) && !Down(VK_RWIN);
+      shift_down_ = GetTickCount64();
+    } else {
+      shift_armed_ = false;
+    }
+  }
+  // A quick bare Shift tap switches the mode. A pending code is committed as
+  // typed letters first, as English text.
+  bool ObserveShiftUp(ITfContext* context, WPARAM key) {
+    if (key != VK_SHIFT && key != VK_LSHIFT && key != VK_RSHIFT) return false;
+    const bool tap = shift_armed_ && GetTickCount64() - shift_down_ < 500;
+    shift_armed_ = false;
+    if (!tap || !context || Disabled(context)) return false;
+    try {
+      if (context_.Get() != context) { Cancel(); BindContext(context); }
+      if (!ascii_ && (last_.input[0] || last_.preedit[0])) {
+        auto commit = Request(yanvy::Op::Input);
+        commit.key = 0xff0d;
+        HandleInput(context, commit);
+      }
+      ToggleInputMode();
+    } catch (...) { Cancel(); }
+    return true;
   }
   HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM lp, BOOL* eaten) override {
 #ifdef YANVY_TSF_HOST_FIXTURE
@@ -205,6 +235,15 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
       }
       auto q = Request(yanvy::Op::Input);
       q.key = Translate(key, lp, q.modifiers);
+      if (key >= '0' && key <= '9' && Down(VK_SHIFT) && !IsChinesePunctuation(q.key)) {
+        // Commit the highlighted candidate (or the literal code when there is
+        // none), then let the application type the symbol itself.
+        auto commit = Request(yanvy::Op::Input);
+        commit.key = last_.count ? uint32_t(' ') : 0xff0du;
+        HandleInput(context, commit);
+        if (last_.input[0] || last_.preedit[0]) { *eaten = TRUE; return S_OK; }
+        *eaten = FALSE; return S_OK;
+      }
       if (q.key) *eaten = HandleInput(context, q);
     } catch (...) { Cancel(); }
     return S_OK;
@@ -213,12 +252,16 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if (!eaten) return E_POINTER;
     // Request the release even when Ctrl was released before Space. Without
     // this, a preserved key's repeats cannot be distinguished from a new press.
-    *eaten = key == VK_SPACE && shortcut_held_; return S_OK;
+    // An armed Shift release is requested so the tap can switch the mode; the
+    // release itself still reaches the application.
+    *eaten = (key == VK_SPACE && shortcut_held_) || (shift_armed_ && (key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT));
+    return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
+  HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
     if (!eaten) return E_POINTER;
     *eaten = key == VK_SPACE && shortcut_held_;
     if (key == VK_SPACE) ReleaseShortcut();
+    ObserveShiftUp(context, key);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* context, REFGUID key, BOOL* eaten) override {
@@ -375,6 +418,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     Position(true);
   }
   static bool Down(int vk) { return (GetKeyState(vk) & 0x8000) != 0; }
+  // Number-row symbols the engine converts to Chinese punctuation.
+  static bool IsChinesePunctuation(uint32_t symbol) {
+    return symbol == '!' || symbol == '(' || symbol == ')' || symbol == '^' || symbol == '$';
+  }
   bool Disabled(ITfContext* context) {
     if (!context) return true;
     TF_STATUS status{};
@@ -406,10 +453,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     if (key >= '0' && key <= '9' && Down(VK_SHIFT)) {
       uint32_t modifiers = 0;
       const auto symbol = Translate(key, lp, modifiers);
-      if (symbol == '!' || symbol == '(' || symbol == ')' || symbol == '^' || symbol == '$') return true;
+      if (IsChinesePunctuation(symbol)) return true;
     }
-    if (key >= '0' && key <= '9' && Down(VK_SHIFT)) return false;
     const bool pending = last_.input[0] || last_.preedit[0];
+    // Other number-row symbols (@ # % & * in most layouts) go to the app. With
+    // a code pending, the code is committed first so it is not lost.
+    if (key >= '0' && key <= '9' && Down(VK_SHIFT)) return pending;
     if (!pending) return false;
     return (key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) || key == VK_SPACE || key == VK_RETURN ||
         key == VK_BACK || key == VK_DELETE || key == VK_ESCAPE || key == VK_LEFT || key == VK_RIGHT ||
@@ -464,6 +513,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     learning_enabled_ = GetPrivateProfileIntW(L"learning", L"enabled", 0,
         (preferences/L"settings.ini").c_str()) == 1;
     learning_ordinary_fields_ = learning_enabled_ && yanvy::LearningInOrdinaryFields(preferences);
+    shift_toggle_ = yanvy::ShiftTogglesMode(preferences);
     auto preference=yanvy::ReadSchemaPreference(preferences);
     auto revision=yanvy::ReadInputRevision(preferences);
     last_pinyin_schema_=yanvy::ReadPinyinSchemaPreference(preferences);
@@ -647,8 +697,11 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     yanvy::Response pending{};
     if(!consumed)return false;
-    pending.ok=yanvy::kResponseOk|(GetTickCount64()-recovery_started_>=3000?
-        yanvy::kBrokerUnavailable:yanvy::kBrokerRecovering);
+    // A short reconnect (first key after the engine starts, a single slow
+    // reply) keeps the code on screen without a status line, so it does not
+    // flash "connecting". The hint appears once the wait is noticeable.
+    const auto waited=GetTickCount64()-recovery_started_;
+    pending.ok=yanvy::kResponseOk|(waited>=3000?yanvy::kBrokerUnavailable:waited>=600?yanvy::kBrokerRecovering:0);
     std::copy(recovery_code_.begin(),recovery_code_.end(),pending.input);
     bool wrote=false;
     if(!Apply(context,pending,wrote))Position(true);
@@ -829,6 +882,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   std::wstring recovery_code_;
   ULONGLONG recovery_started_=0;
   bool ascii_=false,active_=false,applying_=false,preserved_=false,preserved_release_=false,shortcut_held_=false;
+  // Shift tap: armed on a bare Shift press, cancelled by any other key.
+  bool shift_toggle_=false,shift_armed_=false;ULONGLONG shift_down_=0;
   RECT caret_{};
   yanvy::Response last_{};
   UINT_PTR shortcut_timer_=0;

@@ -9,6 +9,7 @@
 #include "machine_store.hpp"
 #include "broker_upgrade.hpp"
 #include "settings_compat.hpp"
+#include "user_cleanup_list.hpp"
 #include <wrl/client.h>
 #include <iostream>
 #include <fstream>
@@ -38,9 +39,7 @@ HRESULT RemoveInstallerSeed(const std::filesystem::path& root){
   return S_FALSE;
 }
 HRESULT CleanHistoricalSeeds(const std::filesystem::path& current){
-  for(const auto version:yanvy::kSettingsCompatibilityVersions){
-    const auto previous=yanvy::MachineRuntimeRoot(version);
-    if(yanvy::SameMachinePath(previous,current))continue;
+  for(const auto& previous:yanvy::SupersededBuildDirectories(current)){
     std::error_code error;
     if(!std::filesystem::is_directory(previous,error)||error||FAILED(yanvy::ValidateMachineRuntime(previous)))continue;
     auto entry=std::filesystem::directory_iterator(previous,error);
@@ -50,6 +49,60 @@ HRESULT CleanHistoricalSeeds(const std::filesystem::path& current){
       RemoveDirectoryW(previous.c_str());
   }
   return S_OK;
+}
+// Directories still named by any YANVY COM registration (current or retired
+// identity, either registry view). Such a build may be loaded by running
+// applications and keeps all of its files until that registration is gone.
+[[maybe_unused]] std::vector<std::filesystem::path> ComReferencedDirectories(){
+  std::vector<std::filesystem::path> result;
+  std::vector<const wchar_t*> ids{yanvy::kClsid};
+  for(const auto& identity:yanvy::kPreviousTextServices)ids.push_back(identity.clsid);
+  for(const auto* id:ids)for(const REGSAM view:{KEY_WOW64_64KEY,KEY_WOW64_32KEY}){
+    const auto key=std::wstring(L"Software\\Classes\\CLSID\\")+id+L"\\InprocServer32";
+    wchar_t value[32768]{};DWORD bytes=sizeof(value);
+    if(RegGetValueW(HKEY_LOCAL_MACHINE,key.c_str(),nullptr,RRF_RT_REG_SZ|(view==KEY_WOW64_64KEY?RRF_SUBKEY_WOW6464KEY:RRF_SUBKEY_WOW6432KEY),nullptr,value,&bytes)==ERROR_SUCCESS&&value[0])
+      result.push_back(std::filesystem::path(value).parent_path());
+  }
+  return result;
+}
+// Removes the exact package and engine-cache files of superseded protected
+// build directories, then the empty directories themselves. Unknown files are
+// preserved. A file that cannot be deleted now (for example a TSF DLL still
+// loaded by an application) is queued for deletion at restart, together with
+// its directories, instead of leaving an empty shell behind forever.
+// Returns S_OK, or S_FALSE when something was scheduled for restart.
+[[maybe_unused]] HRESULT SweepSupersededBuilds(const std::filesystem::path& current){
+  HRESULT hr=yanvy::ValidateMachineRuntime(current);if(FAILED(hr))return hr;
+  const auto referenced=ComReferencedDirectories();
+  wchar_t registered[32768]{};DWORD bytes=sizeof(registered);
+  const bool has_registered=yanvy::ReadInstallLocation(registered,bytes)==ERROR_SUCCESS;
+  bool scheduled=false;
+  for(const auto& build:yanvy::SupersededBuildDirectories(current)){
+    if(has_registered&&yanvy::SameMachinePath(build,registered))continue;
+    if(std::any_of(referenced.begin(),referenced.end(),[&](const auto& path){return yanvy::SameMachinePath(path,build);}))continue;
+    if(FAILED(yanvy::ValidateMachineRuntime(build)))continue;
+    RemoveInstallerSeed(build);
+    bool retained=false;
+    const auto remove_file=[&](const std::filesystem::path& path){
+      const DWORD attributes=GetFileAttributesW(path.c_str());
+      if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return;
+      if(DeleteFileW(path.c_str()))return;
+      if(MoveFileExW(path.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT))scheduled=retained=true;
+    };
+    for(const auto* name:yanvy::kCleanupRuntimeFiles)remove_file(build/name);
+    for(const auto* name:yanvy::kCleanupDataFiles)remove_file(build/name);
+    for(const auto* name:yanvy::kCleanupCacheFiles)remove_file(build/name);
+    remove_file(build/L"YANVY-INSTALL-MARKER.txt");
+    const auto remove_directory=[&](const std::filesystem::path& path){
+      if(RemoveDirectoryW(path.c_str())||!retained)return;
+      const DWORD attributes=GetFileAttributesW(path.c_str());
+      if(attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_DIRECTORY)&&!(attributes&FILE_ATTRIBUTE_REPARSE_POINT))
+        MoveFileExW(path.c_str(),nullptr,MOVEFILE_DELAY_UNTIL_REBOOT);
+    };
+    for(const auto* name:yanvy::kCleanupDirectories)remove_directory(build/name);
+    remove_directory(build);
+  }
+  return scheduled?S_FALSE:S_OK;
 }
 const GUID* const categories[] = { &GUID_TFCAT_TIP_KEYBOARD, &yanvy::kCategorySystraySupport, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER };
 template<class Function> Function LoadProcedure(HMODULE module,const char* name) {
@@ -229,13 +282,9 @@ struct RegistrationRemoval {
     // A machine uninstall can be authorized with another administrator's
     // account. The original UI removes its own Run value separately.
     if(machine)return S_OK;
-    HKEY run = nullptr;
-    LSTATUS error = RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_SET_VALUE,&run);
-    if (error != ERROR_SUCCESS) return RemovalResult(error);
-    error=yanvy::RemoveRunEntry(run,L"YANVY");
-    const auto legacy=yanvy::RemoveRunEntry(run,L"YANVY-dev");if(error==ERROR_SUCCESS)error=legacy;
-    RegCloseKey(run);
-    return RemovalResult(error);
+    // Only an entry that launches this build (or a server file that no longer
+    // exists) is removed; a newer build's login startup is never touched.
+    return RemovalResult(yanvy::RemoveOwnedRunEntries(HKEY_CURRENT_USER,yanvy::ModuleDir()));
   }
 };
 struct PreviousRegistrationOperations {
@@ -271,6 +320,9 @@ HRESULT RetireLegacy(bool machine) {
 }
 #ifndef YANVY_SETUP_REGISTRY_FIXTURE
 int wmain(int argc, wchar_t** argv) {
+  // Elevated callers run this helper; never resolve a later bare-name
+  // LoadLibrary from the application or current directory.
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
   HRESULT init = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   if (FAILED(init)) return 1;
   const std::wstring option = argc > 1 ? argv[1] : L"--status";
@@ -292,6 +344,10 @@ int wmain(int argc, wchar_t** argv) {
     if(SUCCEEDED(hr))hr=yanvy::ValidatePreviousCleanup(target);
     if(SUCCEEDED(hr))hr=RemoveInstallerSeed(target);
     if(SUCCEEDED(hr))hr=CleanHistoricalSeeds(own);
+  }
+  else if(option==L"--sweep-old-builds"&&machine&&argc==3&&IsUserAnAdmin()){
+    hr=SweepSupersededBuilds(yanvy::ModuleDir());
+    if(hr==S_FALSE){std::cout<<"result=scheduled-for-restart\n";CoUninitialize();return 3010;}
   }
   else if(option==L"--restore-settings-entries"&&machine&&argc==3){
     hr=yanvy::ValidateMachineRuntime(yanvy::ModuleDir());

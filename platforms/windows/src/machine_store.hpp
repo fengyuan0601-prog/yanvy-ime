@@ -138,6 +138,87 @@ inline HRESULT ValidatePreviousCleanup(const std::filesystem::path& path) {
   hr=ValidateMachineObject(path.parent_path());if(FAILED(hr))return hr;
   return ValidateProtectedTree(path);
 }
+// The machine transaction marker lives next to the protected store and is
+// created by the elevated worker with an administrators-only DACL.
+inline std::filesystem::path MachineTransactionLockPath() {
+  const auto root=MachineStoreRoot();return root.empty()?root:root.parent_path()/L"YANVY-Transaction.lock";
+}
+// Ordinary users cannot open the transaction marker. They observe an active
+// elevated transaction through the "active" file inside its protected scratch
+// directory (a scratch directory that only waits for a restart has none).
+inline constexpr wchar_t kTransactionActiveFile[]=L"active";
+template<class Visit> void ForEachTransactionDirectory(Visit visit) {
+  const auto root=MachineStoreRoot();if(root.empty())return;
+  WIN32_FIND_DATAW entry{};HANDLE find=FindFirstFileW((root/L"txn-*").c_str(),&entry);
+  if(find==INVALID_HANDLE_VALUE)return;
+  do{if((entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&!(entry.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)&&visit(root/entry.cFileName))break;}while(FindNextFileW(find,&entry));
+  FindClose(find);
+}
+inline bool MachineTransactionActive() {
+  bool active=false;
+  ForEachTransactionDirectory([&](const std::filesystem::path& path){
+    active=GetFileAttributesW((path/kTransactionActiveFile).c_str())!=INVALID_FILE_ATTRIBUTES;return active;
+  });
+  return active;
+}
+// Called only while holding the machine transaction marker and before this
+// worker creates its own scratch directory: any "active" file found now was
+// left by an interrupted worker. Empty stale directories are removed.
+inline void RemoveStaleTransactionDirectories() {
+  ForEachTransactionDirectory([](const std::filesystem::path& path){
+    DeleteFileW((path/kTransactionActiveFile).c_str());RemoveDirectoryW(path.c_str());return false;
+  });
+}
+// A previous uninstall may have queued exact files of this very build for
+// deletion at restart (they were briefly locked). Reinstalling the same build
+// before that restart would let Windows delete the new files. Remove only
+// delete-at-restart entries whose source lies inside `root`; renames and every
+// entry outside the protected build directory are preserved byte for byte.
+// Pure filter over the REG_MULTI_SZ (source, destination) pairs.
+inline std::vector<std::wstring> WithoutPendingDeletesUnder(const std::vector<std::wstring>& items,const std::filesystem::path& root,bool& changed) {
+  changed=false;std::vector<std::wstring> kept;
+  const auto prefix=root.wstring();
+  const auto inside=[&](std::wstring source){
+    if(source.rfind(L"\\??\\",0)==0)source.erase(0,4);
+    if(prefix.empty()||source.size()<prefix.size()||_wcsnicmp(source.c_str(),prefix.c_str(),prefix.size())!=0)return false;
+    return source.size()==prefix.size()||source[prefix.size()]==L'\\';
+  };
+  for(size_t index=0;index+1<items.size();index+=2){
+    if(items[index].empty())continue;  // padding, never a real operation
+    if(items[index+1].empty()&&inside(items[index])){changed=true;continue;}
+    kept.push_back(items[index]);kept.push_back(items[index+1]);
+  }
+  return kept;
+}
+inline HRESULT CancelPendingDeletesUnder(const std::filesystem::path& root) {
+  if(!root.is_absolute()||root.lexically_normal()!=root||root.filename().empty())return E_INVALIDARG;
+  HKEY key=nullptr;
+  LSTATUS status=RegOpenKeyExW(HKEY_LOCAL_MACHINE,L"SYSTEM\\CurrentControlSet\\Control\\Session Manager",0,KEY_QUERY_VALUE|KEY_SET_VALUE,&key);
+  if(status!=ERROR_SUCCESS)return HRESULT_FROM_WIN32(status);
+  struct Close{HKEY k;~Close(){RegCloseKey(k);}} close{key};
+  for(const auto* name:{L"PendingFileRenameOperations",L"PendingFileRenameOperations2"}){
+    DWORD type=0,bytes=0;
+    status=RegQueryValueExW(key,name,nullptr,&type,nullptr,&bytes);
+    if(status==ERROR_FILE_NOT_FOUND)continue;
+    if(status!=ERROR_SUCCESS)return HRESULT_FROM_WIN32(status);
+    if(type!=REG_MULTI_SZ)continue;
+    std::vector<wchar_t> data(bytes/sizeof(wchar_t)+2,L'\0');
+    status=RegQueryValueExW(key,name,nullptr,&type,reinterpret_cast<BYTE*>(data.data()),&bytes);
+    if(status!=ERROR_SUCCESS)return HRESULT_FROM_WIN32(status);
+    // Entries are (source, destination) pairs; an empty destination deletes.
+    std::vector<std::wstring> items;
+    const size_t count=bytes/sizeof(wchar_t);
+    for(size_t index=0;index<count;){std::wstring item(data.data()+index);index+=item.size()+1;items.push_back(item);}
+    bool changed=false;const auto kept=WithoutPendingDeletesUnder(items,root,changed);
+    if(!changed)continue;
+    if(kept.empty()){status=RegDeleteValueW(key,name);if(status!=ERROR_SUCCESS&&status!=ERROR_FILE_NOT_FOUND)return HRESULT_FROM_WIN32(status);continue;}
+    std::wstring output;for(const auto& item:kept){output+=item;output.push_back(L'\0');}
+    output.push_back(L'\0');
+    status=RegSetValueExW(key,name,0,REG_MULTI_SZ,reinterpret_cast<const BYTE*>(output.data()),DWORD(output.size()*sizeof(wchar_t)));
+    if(status!=ERROR_SUCCESS)return HRESULT_FROM_WIN32(status);
+  }
+  return S_OK;
+}
 inline HRESULT PrepareMachineRuntime(const std::filesystem::path& path) {
   if(!MachineRuntimeShape(path))return E_ACCESSDENIED;
   HRESULT hr=ValidateMachineAncestors(MachineStoreRoot().parent_path());if(FAILED(hr))return hr;

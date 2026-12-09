@@ -2,6 +2,7 @@
 #pragma once
 #include "common.hpp"
 #include "machine_store.hpp"
+#include "install_registry.hpp"
 #include "user_cleanup_list.hpp"
 #include <algorithm>
 #include <string>
@@ -33,8 +34,15 @@ inline bool CleanupParentGuarded(const std::filesystem::path& path,const std::ve
 inline DWORD DeleteCleanupFile(const std::filesystem::path& path,const std::vector<CleanupDirectory>& guards){
   // Never traverse a directory that appeared after the initial guarded scan.
   if(!CleanupParentGuarded(path,guards))return ERROR_SUCCESS;
-  HANDLE file=CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
-      nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+  // A dictionary briefly opened by an indexer or scanner is retried before the
+  // failure is reported; a persistent lock keeps the marker for a later retry.
+  HANDLE file=INVALID_HANDLE_VALUE;
+  for(unsigned attempt=0;;++attempt){
+    file=CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file!=INVALID_HANDLE_VALUE||GetLastError()!=ERROR_SHARING_VIOLATION||attempt==4)break;
+    Sleep(150);
+  }
   if(file==INVALID_HANDLE_VALUE){DWORD error=GetLastError();return error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND?ERROR_SUCCESS:error;}
   BY_HANDLE_FILE_INFORMATION info{};DWORD result=ERROR_SUCCESS;
   if(!GetFileInformationByHandle(file,&info))result=GetLastError();
@@ -114,6 +122,71 @@ inline DWORD CleanupUserInstallation(const std::filesystem::path& root,bool data
   };
   for(auto name:kCleanupDirectories)directory(root/name);
   if(!failure)directory(root);
+  return failure;
+}
+inline bool TokenElevated(DWORD& error){
+  HANDLE token=nullptr;TOKEN_ELEVATION elevation{};DWORD bytes=0;error=ERROR_SUCCESS;
+  if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){error=GetLastError();return false;}
+  const BOOL queried=GetTokenInformation(token,TokenElevation,&elevation,sizeof(elevation),&bytes);if(!queried)error=GetLastError();CloseHandle(token);
+  return queried&&elevation.TokenIsElevated;
+}
+// Each release keeps its own generated engine cache (about 15 MB) under
+// <user data>\<release>\profile. Remove the exact fixed files of every release
+// older than `current`, and of `current` too when `include_current` (uninstall).
+// Settings, learning data, newer releases and unknown files are preserved;
+// a directory is removed only once empty. Never runs elevated.
+inline DWORD CleanupUserProfileCaches(const std::filesystem::path& root,const std::wstring& current,bool include_current){
+  DWORD error=ERROR_SUCCESS;
+  if(TokenElevated(error))return ERROR_ELEVATION_REQUIRED;
+  if(error)return error;
+  ReleaseIdentity mine;if(!ParseReleaseIdentity(current,mine))return ERROR_INVALID_PARAMETER;
+  if(root.empty()||!PlainLocalPath(root)||root.lexically_normal()!=root||root==root.root_path()||root.wstring().size()>200)return ERROR_INVALID_NAME;
+  const DWORD root_attributes=GetFileAttributesW(root.c_str());
+  if(root_attributes==INVALID_FILE_ATTRIBUTES){const DWORD missing=GetLastError();return missing==ERROR_FILE_NOT_FOUND||missing==ERROR_PATH_NOT_FOUND?ERROR_SUCCESS:missing;}
+  std::vector<std::filesystem::path> releases;
+  {
+    std::error_code ec;std::filesystem::directory_iterator it(root,ec),end;
+    if(ec)return ERROR_ACCESS_DENIED;
+    for(;it!=end;it.increment(ec)){
+      if(ec)return ERROR_ACCESS_DENIED;
+      ReleaseIdentity identity;const auto path=it->path();
+      const DWORD attributes=GetFileAttributesW(path.c_str());
+      if(attributes==INVALID_FILE_ATTRIBUTES||!(attributes&FILE_ATTRIBUTE_DIRECTORY)||(attributes&FILE_ATTRIBUTE_REPARSE_POINT))continue;
+      if(!VersionDirectoryName(path.filename().wstring())||!ParseReleaseIdentity(path.filename().wstring(),identity))continue;
+      const int order=CompareReleaseIdentity(identity,mine);
+      if(order<0||(include_current&&order==0))releases.push_back(path);
+    }
+  }
+  DWORD failure=ERROR_SUCCESS;
+  for(const auto& release:releases){
+    std::vector<CleanupDirectory> guards;
+    std::vector<std::filesystem::path> ancestors;
+    for(auto path=release.parent_path();!path.empty();path=path.parent_path()){ancestors.push_back(path);if(path==path.root_path())break;}
+    error=ERROR_SUCCESS;
+    for(auto it=ancestors.rbegin();it!=ancestors.rend()&&!error;++it)error=GuardCleanupDirectory(*it,false,guards);
+    if(!error)error=GuardCleanupDirectory(release,true,guards);
+    for(const auto* child:{L"profile",L"profile\\build"}){
+      if(error)break;
+      const auto path=release/child;const DWORD attributes=GetFileAttributesW(path.c_str());
+      if(attributes==INVALID_FILE_ATTRIBUTES)continue;
+      error=GuardCleanupDirectory(path,true,guards);
+    }
+    if(error){if(!failure)failure=error;continue;}
+    const auto remove=[&](const std::filesystem::path& path){const DWORD code=DeleteCleanupFile(path,guards);if(code&&!failure)failure=code;};
+    remove(release/L"profile.lock");
+    for(const auto* name:kCleanupDataFiles)if(_wcsnicmp(name,L"profile\\",8)==0)remove(release/name);
+    for(const auto* name:kCleanupCacheFiles)if(_wcsnicmp(name,L"profile\\",8)==0)remove(release/name);
+    for(const auto* child:{L"profile\\build",L"profile",L""}){
+      const auto path=child[0]?release/child:release;
+      for(auto& guard:guards)if(guard.handle!=INVALID_HANDLE_VALUE&&SameMachinePath(guard.path,path)){
+        FILE_DISPOSITION_INFO dispose{TRUE};
+        if(!SetFileInformationByHandle(guard.handle,FileDispositionInfo,&dispose,sizeof(dispose))){
+          const DWORD code=GetLastError();if(code!=ERROR_DIR_NOT_EMPTY&&!failure)failure=code;
+        }
+        guard.Close();break;
+      }
+    }
+  }
   return failure;
 }
 }

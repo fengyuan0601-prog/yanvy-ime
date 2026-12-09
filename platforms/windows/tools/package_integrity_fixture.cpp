@@ -3,6 +3,9 @@
 #include "package_integrity.hpp"
 #include "installer_ui.hpp"
 #include "installer_transaction.hpp"
+#include "file_lease.hpp"
+#include "machine_store.hpp"
+#include <shlobj.h>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -33,19 +36,63 @@ bool Junction(const std::filesystem::path& link,const std::filesystem::path& tar
   DWORD bytes=DWORD(offsetof(Buffer,paths)+(sub.size()+print.size()+2)*2),returned=0;data.length=WORD(bytes-8);
   const bool ok=DeviceIoControl(directory,FSCTL_SET_REPARSE_POINT,&data,bytes,nullptr,0,&returned,nullptr)!=FALSE;CloseHandle(directory);return ok;
 }
-DWORD ProbeTransaction(const std::wstring& name){
+// Starts this fixture again as a separate process. When the fixture itself
+// runs elevated the probe gets a restricted, medium-integrity token (the
+// Administrators group deny-only), i.e. what an ordinary user would hold.
+DWORD ProbeTransaction(const std::wstring& mode,const std::filesystem::path& path,bool ordinary=false){
   wchar_t self[32768]{};GetModuleFileNameW(nullptr,self,DWORD(std::size(self)));
-  std::wstring command=L"\""+std::wstring(self)+L"\" --lock-probe \""+name+L"\"";
+  std::wstring command=L"\""+std::wstring(self)+L"\" "+mode+L" \""+path.wstring()+L"\"";
   STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION process{};
-  if(!CreateProcessW(self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process))return GetLastError();
+  HANDLE token=nullptr,restricted=nullptr;
+  if(ordinary&&IsUserAnAdmin()){
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_DUPLICATE|TOKEN_QUERY|TOKEN_ASSIGN_PRIMARY|TOKEN_ADJUST_DEFAULT,&token))return GetLastError();
+    PSID admins=nullptr,medium=nullptr;ConvertStringSidToSidW(L"BA",&admins);ConvertStringSidToSidW(L"S-1-16-8192",&medium);
+    SID_AND_ATTRIBUTES disabled{admins,0};
+    const BOOL created=CreateRestrictedToken(token,DISABLE_MAX_PRIVILEGE,1,&disabled,0,nullptr,0,nullptr,&restricted);
+    TOKEN_MANDATORY_LABEL label{{medium,SE_GROUP_INTEGRITY}};
+    if(created)SetTokenInformation(restricted,TokenIntegrityLevel,&label,sizeof(label)+GetLengthSid(medium));
+    LocalFree(admins);LocalFree(medium);CloseHandle(token);
+    if(!created)return GetLastError();
+  }
+  const BOOL launched=restricted
+      ?CreateProcessAsUserW(restricted,self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process)
+      :CreateProcessW(self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process);
+  const DWORD launch_error=GetLastError();
+  if(restricted)CloseHandle(restricted);
+  if(!launched)return launch_error;
   CloseHandle(process.hThread);DWORD result=ERROR_TIMEOUT;
   if(WaitForSingleObject(process.hProcess,10000)==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result);
   CloseHandle(process.hProcess);return result;
 }
+bool ProtectedOnly(const std::filesystem::path& path){
+  PSECURITY_DESCRIPTOR descriptor=nullptr;
+  if(GetNamedSecurityInfoW(path.c_str(),SE_FILE_OBJECT,DACL_SECURITY_INFORMATION,nullptr,nullptr,nullptr,nullptr,&descriptor))return false;
+  // Protected DACL with exactly: SYSTEM and Administrators full control, and
+  // OWNER RIGHTS limited to READ_CONTROL (ACE order and AI flag may vary).
+  SECURITY_DESCRIPTOR_CONTROL control=0;DWORD revision=0;BOOL present=FALSE,defaulted=FALSE;PACL acl=nullptr;
+  bool ok=GetSecurityDescriptorControl(descriptor,&control,&revision)&&(control&SE_DACL_PROTECTED)&&
+      GetSecurityDescriptorDacl(descriptor,&present,&acl,&defaulted)&&present&&acl&&acl->AceCount==3;
+  PSID system=nullptr,admins=nullptr,owner=nullptr;
+  ConvertStringSidToSidW(L"SY",&system);ConvertStringSidToSidW(L"BA",&admins);ConvertStringSidToSidW(L"OW",&owner);
+  unsigned seen=0;
+  for(DWORD index=0;ok&&index<acl->AceCount;++index){
+    void* raw=nullptr;if(!GetAce(acl,index,&raw)){ok=false;break;}
+    auto ace=static_cast<ACCESS_ALLOWED_ACE*>(raw);
+    if(ace->Header.AceType!=ACCESS_ALLOWED_ACE_TYPE){ok=false;break;}
+    const PSID sid=&ace->SidStart;
+    if(EqualSid(sid,system)&&ace->Mask==FILE_ALL_ACCESS)seen|=1;
+    else if(EqualSid(sid,admins)&&ace->Mask==FILE_ALL_ACCESS)seen|=2;
+    else if(EqualSid(sid,owner)&&ace->Mask==READ_CONTROL)seen|=4;
+    else ok=false;
+  }
+  LocalFree(system);LocalFree(admins);LocalFree(owner);LocalFree(descriptor);
+  return ok&&seen==7;
+}
 }
 int wmain(int argc,wchar_t** argv){
   try{
-    if(argc==3&&std::wstring_view(argv[1])==L"--lock-probe"){yanvy::InstallerTransaction lock;return int(lock.Acquire(argv[2]));}
+    if(argc==3&&std::wstring_view(argv[1])==L"--lock-probe"){yanvy::FileLease lock;return int(lock.Acquire(argv[2]));}
+    if(argc==3&&std::wstring_view(argv[1])==L"--protected-probe"){yanvy::FileLease lock;return int(lock.AcquireProtected(argv[2]));}
     if(argc!=2)return 1;
     const auto base=std::filesystem::path(argv[1]);
     Check(base.is_absolute()&&base.lexically_normal()==base&&base!=base.root_path()&&!std::filesystem::exists(base)&&yanvy::PackagePathWithoutReparse(base),"fresh explicit fixture root");
@@ -71,13 +118,44 @@ int wmain(int argc,wchar_t** argv){
     Check(yanvy::ResolveSelectedInstallPath(data,false,true)==data,"browse keeps full existing custom package path");
     Check(yanvy::ResolveSelectedInstallPath(empty,true,false)==empty,"browse keeps full empty folder path");
     Check(yanvy::ResolveSelectedInstallPath(base,false,false)==yanvy::ResolveInstallPath(base),"unrelated populated folder keeps dedicated child behavior");
-    const auto lock_name=L"Global\\YANVY.Setup.User.Fixture."+base.filename().wstring();
-    yanvy::InstallerTransaction first,second;
-    Check(first.Acquire(lock_name)==0,"first UI holds transaction through prepare and UAC");
-    Check(second.Acquire(lock_name)==ERROR_BUSY&&ProbeTransaction(lock_name)==ERROR_BUSY,"concurrent UI and other process cannot acquire data ownership");
+    // Per-user data transaction: the UI holds <user data>\setup.lock (FileLease)
+    // from data preparation through UAC until the attempt completes.
+    const auto user_lock=base/L"user-data"/L"setup.lock";std::filesystem::create_directories(user_lock.parent_path());
+    yanvy::FileLease first,second;
+    Check(first.Acquire(user_lock)==0,"first UI holds transaction through prepare and UAC");
+    Check(second.Acquire(user_lock)==ERROR_BUSY&&ProbeTransaction(L"--lock-probe",user_lock)==ERROR_BUSY,"concurrent UI and other process cannot acquire data ownership");
     Check(yanvy::InspectPackageDestination(data,manifest,true)==yanvy::PackageDestination::reusable,"blocked second attempt leaves prepared files intact");
-    first.Release();Check(ProbeTransaction(lock_name)==0&&second.Acquire(lock_name)==0,"failed attempt completion releases marker for retry");
-    second.Release();Check(first.Acquire(lock_name)==0,"retry can reacquire after prior cleanup");first.Release();
+    first.Release();Check(ProbeTransaction(L"--lock-probe",user_lock)==0&&second.Acquire(user_lock)==0,"failed attempt completion releases marker for retry");
+    second.Release();Check(first.Acquire(user_lock)==0,"retry can reacquire after prior cleanup");first.Release();
+    // Machine transaction marker: production path, administrators/SYSTEM only.
+    const auto machine_lock=yanvy::MachineTransactionLockPath();
+    Check(machine_lock.filename()==L"YANVY-Transaction.lock"&&machine_lock.parent_path()==yanvy::MachineStoreRoot().parent_path(),"machine marker is the shared Program Files transaction lock");
+    const auto fresh=base/L"machine-lock"/L"fresh.lock";std::filesystem::create_directories(fresh.parent_path());
+    {
+      // The marker DACL leaves its creator only READ_CONTROL. Grant this user
+      // FILE_DELETE_CHILD on the private parent so the evidence can be removed.
+      PSECURITY_DESCRIPTOR parent=nullptr;const auto sddl=L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;"+yanvy::UserSid()+L")";
+      Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&parent,nullptr)!=FALSE,"fixture parent descriptor");
+      BOOL present=FALSE,defaulted=FALSE;PACL acl=nullptr;GetSecurityDescriptorDacl(parent,&present,&acl,&defaulted);
+      const DWORD set=SetNamedSecurityInfoW(const_cast<wchar_t*>(fresh.parent_path().c_str()),SE_FILE_OBJECT,DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,nullptr,nullptr,acl,nullptr);
+      LocalFree(parent);Check(set==ERROR_SUCCESS,"fixture parent allows removing its evidence");
+    }
+    yanvy::FileLease machine;
+    Check(machine.AcquireProtected(fresh)==0&&ProtectedOnly(fresh),"new marker carries the protected administrators-only DACL");
+    {
+      // Elevated: a second transaction sees the held marker as busy. Ordinary
+      // fixture runs cannot even open it (the DACL check precedes sharing).
+      const DWORD second_transaction=ProbeTransaction(L"--protected-probe",fresh);
+      Check(second_transaction==ERROR_BUSY||(!IsUserAnAdmin()&&second_transaction==ERROR_ACCESS_DENIED),"second transaction cannot take the held marker");
+    }
+    machine.Release();
+    Check(ProbeTransaction(L"--lock-probe",fresh,true)==ERROR_ACCESS_DENIED,"ordinary user cannot open or hold the released marker");
+    const auto legacy=base/L"machine-lock"/L"legacy.lock";Write(legacy,"");
+    Check(ProbeTransaction(L"--lock-probe",legacy,true)==0,"older inherited-ACL marker was openable by its user (precondition)");
+    Check(machine.AcquireProtected(legacy)==0&&ProtectedOnly(legacy),"existing marker DACL is repaired while held");
+    machine.Release();
+    Check(ProbeTransaction(L"--lock-probe",legacy,true)==ERROR_ACCESS_DENIED,"ordinary user cannot hold the repaired marker");
+    Check(DeleteFileW(fresh.c_str())&&DeleteFileW(legacy.c_str()),"remove own marker evidence through the private parent");
     Check(yanvy::InstallationReferencesData(data,data)&&!yanvy::InstallationReferencesData(data,fallback),"committed installation blocks rollback only for referenced data");
     Check(yanvy::InspectPackageDestination(data,manifest,false)==yanvy::PackageDestination::rejected,"data payload never authorizes runtime reuse");
     Write(data/L"settings.ini","personal settings");Write(data/L"private"/L"notes.txt","unknown root file");Write(data/L"licenses"/L"extra.txt","unknown license");

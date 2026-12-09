@@ -30,6 +30,11 @@ static std::wstring Fold(std::wstring value){
   if(!value.empty())CharLowerBuffW(value.data(),DWORD(value.size()));
   return value;
 }
+static std::wstring Trim(std::wstring value){
+  while(!value.empty()&&iswspace(value.back()))value.pop_back();
+  size_t start=0;while(start<value.size()&&iswspace(value[start]))++start;
+  return value.substr(start);
+}
 void CreatePhraseControls(){
   auto add=[&](const wchar_t* cls,const wchar_t* label,DWORD style,int id){
     auto result=Control(cls,label,style,id);learning_controls.push_back(result);return result;
@@ -42,13 +47,13 @@ void CreatePhraseControls(){
   constexpr DWORD combo=CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP|WS_VSCROLL;
   source_filter=add(L"COMBOBOX",L"词句来源",combo,PhraseFilter);
   phrase_sort=add(L"COMBOBOX",L"词句排序",combo,PhraseSort);
-  for(auto name:{L"全部来源",L"手动添加",L"自动学习"})ComboAdd(source_filter,name);
+  for(auto name:{L"全部词句",L"常用句",L"自动学习"})ComboAdd(source_filter,name);
   for(auto name:{L"按常用",L"按词句",L"按编码"})ComboAdd(phrase_sort,name);
   SendMessageW(source_filter,CB_SETCURSEL,0,0);SendMessageW(phrase_sort,CB_SETCURSEL,0,0);
   phrase_list=Control(WC_LISTVIEWW,L"我的本地词句",
-      LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|LVS_NOSORTHEADER|WS_CLIPSIBLINGS|WS_TABSTOP,PhraseList);
+      LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|WS_CLIPSIBLINGS|WS_TABSTOP,PhraseList);
   ListView_SetExtendedListViewStyle(phrase_list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
-  const wchar_t* names[]={L"词语 / 常用句",L"编码",L"输入方案",L"次数 / 来源"};
+  const wchar_t* names[]={L"词句",L"编码",L"输入方案",L"次数"};
   for(int i=0;i<4;++i){
     LVCOLUMNW column{};column.mask=LVCF_TEXT|LVCF_WIDTH;column.cx=D(100);
     column.pszText=const_cast<wchar_t*>(names[i]);ListView_InsertColumn(phrase_list,i,&column);
@@ -105,6 +110,11 @@ int DataIndex(int item)const{
   }
   return size_t(item)<matches.size()?item:-1;
 }
+// Inverse of DataIndex: list rows below an open panel are shifted by its rows.
+int ItemIndex(int data)const{
+  if(data<0)return -1;
+  return detail_index>=0&&data>detail_index?data+DetailRows:data;
+}
 const LearnedPhrase* SelectedPhrase()const{
   const int index=DataIndex(ListView_GetNextItem(phrase_list,-1,LVNI_SELECTED));
   return index<0?nullptr:&phrases[matches[size_t(index)]].value;
@@ -129,7 +139,7 @@ void StackRows(int top,int selection){
   InvalidateRect(window,nullptr,FALSE);
 }
 void FilterPhrases(int top,const std::optional<LearnedPhrase>& selection={}){
-  const auto search=Fold(WindowText(phrase_search));
+  const auto search=Fold(Trim(WindowText(phrase_search)));
   const auto filter=SendMessageW(source_filter,CB_GETCURSEL,0,0);
   const auto sort=SendMessageW(phrase_sort,CB_GETCURSEL,0,0);
   matches.clear();
@@ -145,7 +155,8 @@ void FilterPhrases(int top,const std::optional<LearnedPhrase>& selection={}){
     return CompareStringEx(LOCALE_NAME_USER_DEFAULT,NORM_IGNORECASE,x.c_str(),-1,y.c_str(),-1,nullptr,nullptr,0)==CSTR_LESS_THAN;
   });
   detail_index=expanded?MatchIndex(*expanded):-1;
-  StackRows(top,selection?MatchIndex(*selection):-1);
+  if(expanded&&detail_index<0){expanded.reset();editing=false;BlockFilters(false);}
+  StackRows(top,selection?ItemIndex(MatchIndex(*selection)):-1);
   PlaceDetail();
 }
 void FinishPhraseLoad(){
@@ -169,13 +180,13 @@ void FinishPhraseLoad(){
     for(auto& value:values){
       PhraseRow row;
       row.cells={Wide(value.text),Wide(value.code),ime::kSchemaShortLabels[value.schema],
-          value.manual?L"手动":std::to_wstring(value.count)};
+          value.manual?L"常用句":std::to_wstring(value.count)+L" 次"};
       row.searchable=Fold(row.cells[0]+L" "+row.cells[1]+L" "+ime::kSchemaLabels[value.schema]);
       row.value=std::move(value);phrases.push_back(std::move(row));
     }
     loaded_phrases=true;
   }catch(...){learning_error=true;}
-  if(status==L"正在刷新本地词句")status=learning_error?L"暂时无法读取本地词句，可刷新重试":L"已刷新本地词句";
+  if(status==L"正在刷新本地词句"){if(learning_error)Fail(L"暂时无法读取本地词句，原文件已保留，可刷新重试。");else status=L"已刷新本地词句";}
   if(edit_result){
     auto key=*edit_result;edit_result.reset();
     FilterPhrases(return_top,key);
@@ -195,8 +206,17 @@ void DetailMode(bool edit){
   EnableWindow(edit_schema,edit);EnableWindow(edit_code,edit);EnableWindow(edit_text,edit);
   BlockFilters(edit);
   SetWindowTextW(edit_feedback,edit?(expanded->manual?L"修改内容或编码后保存":L"编辑后仍归为自动学习"):L"词句已加密保存在本机");
+  // Explain why search, add and delete are unavailable while editing.
+  static constexpr wchar_t hint[]=L"正在编辑词句。保存或取消后，可继续搜索、添加和删除。";
+  if(edit)status=hint;else if(status==hint)status.clear();
+  SetWindowTextW(status_window,status.c_str());
   InvalidateRect(phrase_canvas,nullptr,FALSE);
   if(edit){SetFocus(edit_text);SendMessageW(edit_text,EM_SETSEL,0,-1);}
+}
+bool DetailChanged(){
+  if(!expanded||!editing)return false;
+  return uint32_t(SendMessageW(edit_schema,CB_GETCURSEL,0,0))!=expanded->schema||
+      Utf8(Fold(WindowText(edit_code)))!=expanded->code||Utf8(WindowText(edit_text))!=expanded->text;
 }
 void LoadDetailValues(){
   SendMessageW(edit_schema,CB_SETCURSEL,expanded->schema,0);
@@ -205,6 +225,7 @@ void LoadDetailValues(){
 void CloseDetail(bool focus){
   if(!expanded)return;
   const auto key=*expanded;
+  if(editing)DetailMode(false);
   expanded.reset();detail_index=-1;editing=false;BlockFilters(false);reveal_at=0;
   StackRows(return_top,MatchIndex(key));PlaceDetail();
   if(focus&&page==2)SetFocus(matches.empty()?phrase_search:phrase_list);
@@ -240,30 +261,51 @@ void PlaceDetail(){
   const HWND header=ListView_GetHeader(phrase_list);
   RECT head{};if(header)GetClientRect(header,&head);
   const HWND focus=GetFocus();
-  const bool shown=page==2&&detail_index>=0&&ListView_GetItemRect(phrase_list,detail_index+1,&item,LVIR_BOUNDS)&&
+  // The panel follows its rows while scrolling. Parts outside the list's
+  // visible rows are clipped, so it never covers the header or the page.
+  const bool placed=page==2&&detail_index>=0&&ListView_GetItemRect(phrase_list,detail_index+1,&item,LVIR_BOUNDS)&&
       ListView_GetItemRect(phrase_list,detail_index+DetailRows,&last,LVIR_BOUNDS)&&
-      item.top>=head.bottom&&last.bottom<=client.bottom;
-  if(!shown){
+      last.bottom>head.bottom&&item.top<client.bottom;
+  auto hide=[&]{
     if(page==2&&std::find(detail_controls.begin(),detail_controls.end(),focus)!=detail_controls.end())SetFocus(phrase_list);
     for(auto h:detail_controls)ShowWindow(h,SW_HIDE);
-    ShowWindow(phrase_canvas,SW_HIDE);return;
-  }
+    ShowWindow(phrase_canvas,SW_HIDE);
+  };
+  if(!placed){hide();return;}
+  RECT visible{0,head.bottom,client.right,client.bottom};
+  MapWindowPoints(phrase_list,window,reinterpret_cast<POINT*>(&visible),2);
   POINT origin{0,item.top};MapWindowPoints(phrase_list,window,&origin,1);
   const int width=client.right;
+  HWND above=HWND_TOP;
   auto put=[&](HWND h,int l,int t,int r,int b){
     SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(h==edit_feedback?caption:body),FALSE);
-    SetWindowPos(h,HWND_TOP,origin.x+l,origin.y+D(t),std::max(1,r-l),D(b-t),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    RECT bounds{origin.x+l,origin.y+D(t),origin.x+std::max(l+1,r),origin.y+D(b)};
+    // Combo boxes reserve their drop-down height; clip only the field itself.
+    RECT field=bounds;if(h==edit_schema)field.bottom=field.top+D(32);
+    RECT shown{};
+    if(!IntersectRect(&shown,&field,&visible)){
+      if(focus==h)SetFocus(phrase_list);
+      ShowWindow(h,SW_HIDE);return;
+    }
+    // Siblings keep reading order in Z order; the canvas stays underneath.
+    SetWindowPos(h,above,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    above=h;
+    HRGN region=nullptr;
+    if(!EqualRect(&shown,&field)){
+      OffsetRect(&shown,-bounds.left,-bounds.top);
+      region=CreateRectRgnIndirect(&shown);
+    }
+    SetWindowRgn(h,region,TRUE); // The window owns the region afterwards.
   };
-  put(phrase_canvas,0,0,width,160);
-  // Native dialog Tab order follows sibling Z order. Raise the controls in
-  // reverse reading order so their labels and keyboard traversal stay aligned.
+  // Reading order (keyboard order is set explicitly by the page's Tab handler).
   // Text boxes sit inside the rounded frames DrawDetailFrames paints.
-  put(edit_action,width-D(108),108,width-D(16),140);
-  put(edit_cancel,width-D(204),108,width-D(116),140);
+  put(scheme_name,D(16),8,D(88),40);put(edit_schema,D(96),8,D(284),190);
+  put(code_name,D(304),8,D(376),40);put(edit_code,D(394),14,width-D(26),34);
+  put(text_name,D(16),52,D(88),84);put(edit_text,D(106),58,width-D(26),78);
   put(edit_feedback,D(16),104,width-D(216),144);
-  put(edit_text,D(106),58,width-D(26),78);put(text_name,D(16),52,D(88),84);
-  put(edit_code,D(394),14,width-D(26),34);put(code_name,D(304),8,D(376),40);
-  put(edit_schema,D(96),8,D(284),190);put(scheme_name,D(16),8,D(88),40);
+  put(edit_cancel,width-D(204),108,width-D(116),140);
+  put(edit_action,width-D(108),108,width-D(16),140);
+  put(phrase_canvas,0,0,width,160);
 }
 void DrawDetailFrames(HDC dc,const RECT& canvas,const Palette& p){
   auto frame=[&](HWND edit,RECT r){
@@ -285,6 +327,17 @@ void FitLastColumn(){
   ListView_SetColumnWidth(phrase_list,3,std::max(int(D(72)),width-used));
 }
 RECT SearchFrame()const{return R(212,164,520,196);}
+// Sort choice ↔ column: 按常用 = 次数 (3), 按词句 = 词语 (0), 按编码 = 编码 (1).
+int SortColumn()const{
+  switch(SendMessageW(phrase_sort,CB_GETCURSEL,0,0)){case 1:return 0;case 2:return 1;default:return 3;}
+}
+void SortByColumn(int column){
+  const int choice=column==0?1:column==1?2:column==3?0:-1;
+  if(choice<0||editing||choice==SendMessageW(phrase_sort,CB_GETCURSEL,0,0))return;
+  SendMessageW(phrase_sort,CB_SETCURSEL,choice,0);
+  CloseDetail(false);FilterPhrases(0);
+  InvalidateRect(ListView_GetHeader(phrase_list),nullptr,FALSE);
+}
 LRESULT DrawHeader(NMCUSTOMDRAW& draw){
   if(draw.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
   const auto p=Palette::Get(Dark());
@@ -292,7 +345,11 @@ LRESULT DrawHeader(NMCUSTOMDRAW& draw){
     Fill(draw.hdc,draw.rc,p.background);
     wchar_t text[64]{};HDITEMW item{};item.mask=HDI_TEXT;item.pszText=text;item.cchTextMax=int(std::size(text));
     Header_GetItem(draw.hdr.hwndFrom,int(draw.dwItemSpec),&item);
-    RECT label=draw.rc;label.left+=D(8);label.right-=D(8);Label(draw.hdc,text,label,caption,p.muted);
+    // Sortable columns show the active order; clicking one sorts by it.
+    const int column=int(draw.dwItemSpec),sorted=SortColumn();
+    std::wstring shown=text;if(column==sorted)shown+=column==3?L" ↓":L" ↑";
+    RECT label=draw.rc;label.left+=D(8);label.right-=D(8);
+    Label(draw.hdc,shown.c_str(),label,caption,column==sorted?p.text:p.muted);
     return CDRF_SKIPDEFAULT;
   }
   if(draw.dwDrawStage==CDDS_POSTPAINT){
@@ -369,6 +426,8 @@ LRESULT PhraseNotice(NMHDR* h){
       const auto* text=i>=0&&item.iSubItem<4?phrases[matches[size_t(i)]].cells[size_t(item.iSubItem)].c_str():L"";
       wcsncpy_s(item.pszText,size_t(item.cchTextMax),text,_TRUNCATE);
     }
+  }else if(h->code==LVN_COLUMNCLICK){
+    SortByColumn(reinterpret_cast<NMLISTVIEW*>(h)->iSubItem);
   }else if(h->code==NM_CLICK){
     OpenDetail(reinterpret_cast<NMITEMACTIVATE*>(h)->iItem,false);
   }else if(h->code==NM_CUSTOMDRAW){

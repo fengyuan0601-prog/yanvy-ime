@@ -82,11 +82,38 @@ class LocalTip {
         (interested && FAILED(keys->OnKeyDown(context.Get(), vk, scan|1, &eaten)))) return false;
     if (!eaten && !ctrl && vk >= 'A' && vk <= 'Z' && GetFocus() == editor)
       SendMessageW(editor, WM_CHAR, wchar_t(vk - 'A' + 'a'), scan|1);
+    // A shifted number-row symbol the TIP leaves to the host (@ # % & *).
+    if (!eaten && !ctrl && shift && vk >= '0' && vk <= '9' && GetFocus() == editor) {
+      WCHAR typed[4]{};
+      if (ToUnicodeEx(vk, UINT(scan >> 16), state, typed, 4, 4, GetKeyboardLayout(0)) == 1)
+        SendMessageW(editor, WM_CHAR, typed[0], scan|1);
+    }
     state[vk] = 0;
     SetKeyboardState(state);
     BOOL released = FALSE;
     keys->OnKeyUp(context.Get(), vk, scan|1|(LPARAM(1)<<30)|(LPARAM(1)<<31), &released);
     return eaten != FALSE;
+  }
+  // A bare Shift press and release, delivered the way TSF tests and sends it.
+  bool ShiftTap() const {
+    using GetKeySink = HRESULT(WINAPI*)(ITfKeyEventSink**);
+    auto get_key_sink = ResolveExport<GetKeySink>(module_, "YanvyGetTextHostKeySink");
+    ComPtr<ITfKeyEventSink> keys;ComPtr<ITfDocumentMgr> document;ComPtr<ITfContext> context;
+    if (!get_key_sink || FAILED(get_key_sink(&keys)) || FAILED(manager_->GetFocus(&document)) || !document ||
+        FAILED(document->GetTop(&context)) || !context) return false;
+    struct Keyboard { BYTE saved[256]{}; bool valid=GetKeyboardState(saved)!=FALSE; ~Keyboard(){ if(valid)SetKeyboardState(saved); } } keyboard;
+    if (!keyboard.valid) return false;
+    BYTE state[256]{};state[VK_SHIFT]=state[VK_LSHIFT]=0x80;
+    if (!SetKeyboardState(state)) return false;
+    const auto scan = LPARAM(MapVirtualKeyW(VK_SHIFT, MAPVK_VK_TO_VSC)) << 16;
+    BOOL interested=FALSE,eaten=FALSE;
+    if (FAILED(keys->OnTestKeyDown(context.Get(), VK_SHIFT, scan|1, &interested))) return false;
+    if (interested && FAILED(keys->OnKeyDown(context.Get(), VK_SHIFT, scan|1, &eaten))) return false;
+    state[VK_SHIFT]=state[VK_LSHIFT]=0;SetKeyboardState(state);
+    const LPARAM up=scan|1|(LPARAM(1)<<30)|(LPARAM(1)<<31);
+    if (FAILED(keys->OnTestKeyUp(context.Get(), VK_SHIFT, up, &interested))) return false;
+    if (interested && FAILED(keys->OnKeyUp(context.Get(), VK_SHIFT, up, &eaten))) return false;
+    return true;
   }
   std::wstring Describe() const {
     if(!module_||!manager_||!profiles_)return L"系统安装模式；未配置本地测试 DLL。";
@@ -163,6 +190,7 @@ LocalTip* local_state=nullptr;
 bool self_test=false;
 int self_test_result=6;
 int scope_test=0;  // 0 = daily sequence; 1 = ordinary-field learning on; -1 = off
+std::filesystem::path test_user_root;  // Isolated settings folder given on the command line.
 
 std::wstring EditorText() {
   wchar_t text[257]{};
@@ -175,6 +203,13 @@ void CheckDailyInput(HWND window) {
   if (!report) { PostQuitMessage(6); return; }
   auto check = [&](bool pass, const char* name) {
     report << (pass ? "PASS " : "FAIL ") << name << "\n";
+    if(!pass){
+      // Synthetic test text only: record the editor contents for diagnosis.
+      const auto actual=EditorText();
+      std::string bytes(actual.size()*4,'\0');
+      bytes.resize(WideCharToMultiByte(CP_UTF8,0,actual.c_str(),int(actual.size()),bytes.data(),int(bytes.size()),nullptr,nullptr));
+      report << "     editor=" << bytes << "\n";
+    }
     report.flush();
     return pass;
   };
@@ -191,11 +226,9 @@ void CheckDailyInput(HWND window) {
   auto stroke = [&](UINT key, bool ctrl=false, bool shift=false) {
     const bool handled = local_state->Stroke(key,ctrl,shift);
     pump();
-    if(require_edited_phrase||scope_test){
-      // Exercise the ordinary edit-session idle boundary between key strokes.
-      Sleep(25);
-      pump();
-    }
+    // Exercise the ordinary edit-session idle boundary between key strokes.
+    Sleep(25);
+    pump();
     return handled;
   };
   auto text = [&](std::wstring_view keys) { for (auto key : keys) stroke(UINT(key)); };
@@ -270,6 +303,25 @@ void CheckDailyInput(HWND window) {
                 "Escape discards only unfinished text");
     ok &= check(stroke('1',false,true) && EditorText()==first+L"abc中国我今天有空！",
                 "shifted number-row exclamation uses Chinese punctuation");
+    const auto sentence=first+L"abc中国我今天有空！";
+    text(L"NIHAO");
+    stroke('2',false,true);
+    ok &= check(EditorText()==sentence+first+L"@", "@ during a code commits the candidate, then types @");
+    stroke('2',false,true);
+    ok &= check(EditorText()==sentence+first+L"@@", "@ with no code goes to the application");
+    const bool shift_enabled=!test_user_root.empty()&&
+        GetPrivateProfileIntW(L"input",L"shift_toggle",0,(test_user_root/L"settings.ini").c_str())==1;
+    if(shift_enabled){
+      text(L"NIHAO");
+      local_state->ShiftTap();pump();
+      ok &= check(SUCCEEDED(local_state->Mode(open)) && !open && EditorText()==sentence+first+L"@@nihao",
+                  "Shift tap commits the code as letters and selects English");
+      local_state->ShiftTap();pump();
+      ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "a second Shift tap returns to Chinese");
+    }else{
+      local_state->ShiftTap();pump();
+      ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "Shift tap keeps the mode when the option is off");
+    }
   }
   self_test_result = ok ? 0 : 6;
   if(require_edited_phrase)report<<(ok?"RESULT PASS":"RESULT FAIL")<<'\n';
@@ -380,6 +432,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
   LocalTip tip;
   local_state=&tip;
   if(!local_tip.empty()){
+    test_user_root=user_root;
     const HRESULT hr=tip.Start(local_tip,name_space,user_root);
     if(FAILED(hr)){
       wchar_t error[160]{};swprintf(error,std::size(error),L"进程本地输入法初始化失败：0x%08lX。未进行系统安装。",static_cast<unsigned long>(hr));

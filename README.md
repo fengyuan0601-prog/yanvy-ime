@@ -8,11 +8,13 @@
 
 ## 当前阶段
 
-0.2.1 已完成功能封版。此后保持轻量维护，处理缺陷、安全与兼容性更新。封版审计范围见 [封版审计处置](docs/FINAL-AUDIT-0.2.1.md)。
+处于维护阶段：处理缺陷、安全、无障碍与兼容性更新。各版本变化见 [更新记录](CHANGELOG.md)。
 
-**Windows 11 x64 正式版 0.2.2**
+**Windows 11 x64 正式版 0.2.3**
 
-[下载 0.2.2 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.2/YANVY-0.2.2-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.2)
+[下载 0.2.3 安装包](https://github.com/fengyuan0601-prog/yanvy-ime/releases/download/v0.2.3/YANVY-0.2.3-windows-x64-setup.exe) · [对应源码、校验与验证记录](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.3)
+
+0.2.3 是全面审计后的收尾版本：修复候选错位、学习文件损坏时的回退、设置多开覆盖等问题；本地学习可选覆盖普通输入框；新增“单按 Shift 切换中英”选项；候选窗更紧凑，并支持读屏软件、高对比度和 Windows 文字大小。
 
 0.2.2 在设置中加入本地词句总览和原位编辑。保存后保留搜索、筛选和列表位置，词句继续在本机加密保存。
 
@@ -31,11 +33,11 @@
 | 原生 C++ / librime 核心 | 已实现；当前 Linux 构建 42 项集成检查通过 |
 | 五笔86、全拼与三种双拼候选、提交 | 已实现；本轮 Windows 核心 68 PASS、1 SKIP，原始 Linux 报告另行保留 |
 | 默认不学习与配置保护 | 本轮功能与反例检查通过；原两项绕过及相邻缓存入口已独立复核 |
-| Windows 系统输入法 / 安装包 | 0.2.2 正式版已发布。CI 通过全新安装、同包修复，以及从 0.2.0、0.2.1 正式版和 0.2.1 公开预发行升级 |
+| Windows 系统输入法 / 安装包 | 0.2.3 正式版。验证范围见该版本发行页的验证记录 |
 | Android / iOS 原生键盘 | 后续阶段 |
 | 本地词频、词句记忆、手动短语 | 0.2.0 支持，默认关闭，见本地学习说明 |
 | 九宫格、成熟整句纠错 | 后续阶段，不属于当前核心已验证功能 |
-| GitHub 官方仓库 | 已公开 [fengyuan0601-prog/yanvy-ime](https://github.com/fengyuan0601-prog/yanvy-ime)，[0.2.2 正式发行](https://github.com/fengyuan0601-prog/yanvy-ime/releases/tag/v0.2.2) |
+| GitHub 官方仓库 | 已公开 [fengyuan0601-prog/yanvy-ime](https://github.com/fengyuan0601-prog/yanvy-ime)，[发行页](https://github.com/fengyuan0601-prog/yanvy-ime/releases) |
 
 远程源码以官方仓库 `main` 的实际内容为准；CI 结果以 [GitHub Actions](https://github.com/fengyuan0601-prog/yanvy-ime/actions) 的实际运行记录为准。上面的42项来自原始 Linux 报告；GitHub Linux/Windows CI 的通过记录和实际边界另见发布与 Windows 接续记录。
 
@@ -114,7 +116,7 @@ quit
 
 ### 不支持的环境
 
-当前面向 Windows 11 x64 桌面应用。开始菜单搜索、系统设置搜索框和 AppContainer 应用可能由 Windows 限制第三方输入法。言舟需要启用 UAC 并可取得普通用户桌面令牌。使用内置 Administrator 或关闭 UAC 且无法取得该令牌的账户超出支持范围。未签名安装包可能触发 SmartScreen 提示。操作细节见随包使用说明。[Windows 使用说明](platforms/windows/TESTING.txt)
+当前面向 Windows 11 x64 桌面应用。言舟没有注册应用容器（AppContainer）可用的类别，安装目录也不对应用容器开放，因此开始菜单搜索、系统设置搜索框和应用商店（UWP）应用中不可用，请在这些位置使用系统输入法。言舟需要启用 UAC 并可取得普通用户桌面令牌。使用内置 Administrator 或关闭 UAC 且无法取得该令牌的账户超出支持范围。未签名安装包可能触发 SmartScreen 提示。操作细节见随包使用说明。[Windows 使用说明](platforms/windows/TESTING.txt)
 
 ## 参与与维护
 

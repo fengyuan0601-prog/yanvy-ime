@@ -7,10 +7,21 @@ void CandidateView::ClearFonts(){
   for(auto font:{primary_,strong_,caption_,small_})if(font)DeleteObject(font);
   primary_=strong_=caption_=small_=nullptr;
 }
+// Status text follows Windows "Text size" up to 125 percent; candidate text
+// already uses the size chosen in settings.
+int CandidateView::T(int dip) const { return MulDiv(D(dip),std::min(TextScalePercent(),125),100); }
 void CandidateView::CreateFonts(){
   ClearFonts();
   primary_=Font(D(font_size_));strong_=Font(D(font_size_),FW_SEMIBOLD);
-  caption_=Font(D(13),FW_MEDIUM);small_=Font(D(11));
+  caption_=Font(T(13),FW_MEDIUM);small_=Font(T(11));
+}
+RECT CandidateView::ModeChip(RECT bounds) const {
+  const int middle=bounds.top+HeaderHeight()/2;
+  return {bounds.right-D(40),middle-D(11),bounds.right-D(12),middle+D(11)};
+}
+RECT CandidateView::SchemaChip(RECT bounds) const {
+  const auto mode=ModeChip(bounds);
+  return {bounds.right-D(122),mode.top,mode.left-D(8),mode.bottom};
 }
 void CandidateView::Set(const Response& state,uint32_t schema,bool ascii,Appearance appearance,UINT dpi,HICON icon){
   if(!graphics_){Gdiplus::GdiplusStartupInput options;Gdiplus::GdiplusStartup(&graphics_,&options,nullptr);}
@@ -25,15 +36,15 @@ void CandidateView::Set(const Response& state,uint32_t schema,bool ascii,Appeara
   for(auto& height:row_heights_)height=RowHeight();
 }
 int CandidateView::RowsTop() const {
-  return D(42)+(has_code_?D(font_size_+14):0)+D(5);
+  return HeaderHeight()+D(5);
 }
 int CandidateView::Height() const {
   if(state_.count){
-    int height=RowsTop()+D(35);
+    int height=RowsTop()+D(30);
     for(uint32_t i=0;i<state_.count;++i)height+=row_heights_[i];
     return height;
   }
-  return has_code_?RowsTop()+D(38):D(100);
+  return has_code_?RowsTop()+D(32):D(96);
 }
 SIZE CandidateView::Measure(HDC dc,int maximum_width,int maximum_height){
   maximum_width=std::max(1,maximum_width);maximum_height=std::max(1,maximum_height);
@@ -50,7 +61,8 @@ SIZE CandidateView::Measure(HDC dc,int maximum_width,int maximum_height){
     if(has_code_){
       SIZE span{};const auto code=state_.preedit[0]?state_.preedit:state_.input;
       GetTextExtentPoint32W(dc,code,int(wcslen(code)),&span);
-      width=std::max<int>(width,std::min<int>(maximum_width,span.cx+D(32)));
+      // The code shares the header row with the two chips.
+      width=std::max<int>(width,std::min<int>(maximum_width,span.cx+D(32)+D(122)));
     }
     width=std::min(width,std::max(1,D(540)));
     for(uint32_t i=0;i<state_.count;++i){
@@ -67,19 +79,22 @@ SIZE CandidateView::Measure(HDC dc,int maximum_width,int maximum_height){
 void CandidateView::Draw(HDC dc,RECT bounds,int hover){
   const auto p=Palette::Get(dark_);const int left=bounds.left,top=bounds.top;
   Rounded(dc,bounds,D(12),p.background,p.border);
-  int name_x=left+D(14);
-  if(icon_){DrawIconEx(dc,name_x,top+D(14),icon_,D(16),D(16),0,nullptr,DI_NORMAL);name_x+=D(23);}
-  Label(dc,L"言舟",{name_x,top+D(9),name_x+D(60),top+D(35)},caption_,p.text);
-  RECT mode{bounds.right-D(40),top+D(11),bounds.right-D(12),top+D(33)};
+  const int header=HeaderHeight();
+  RECT mode=ModeChip(bounds);
   Rounded(dc,mode,D(6),ascii_?p.chip:p.selection,ascii_?p.chip:p.selection);
   Label(dc,ascii_?L"英":L"中",mode,small_,ascii_?p.muted:p.accent,DT_CENTER);
-  RECT schema_button{bounds.right-D(122),mode.top,mode.left-D(8),mode.bottom};
+  RECT schema_button=SchemaChip(bounds);
   Rounded(dc,schema_button,D(5),p.chip,p.chip);
   auto schema_text=std::wstring(ime::kSchemaShortLabels[schema_])+L" ⇄";
   Label(dc,schema_text.c_str(),schema_button,small_,p.accent,DT_CENTER);
-  Fill(dc,{left+D(14),top+D(39),bounds.right-D(14),top+D(40)},p.line);
-  if(has_code_){
-    RECT code{left+D(15),top+D(39),bounds.right-D(15),top+RowsTop()-D(4)};
+  Fill(dc,{left+D(14),top+header-D(1),bounds.right-D(14),top+header},p.line);
+  if(!has_code_){
+    // The brand appears only on the idle status popup (mode or scheme change).
+    int name_x=left+D(14);
+    if(icon_){DrawIconEx(dc,name_x,top+(header-D(16))/2,icon_,D(16),D(16),0,nullptr,DI_NORMAL);name_x+=D(23);}
+    Label(dc,L"言舟",{name_x,top,schema_button.left-D(8),top+header},caption_,p.text);
+  }else{
+    RECT code{left+D(15),top,schema_button.left-D(10),top+header-D(1)};
     const auto text=state_.preedit[0]?state_.preedit:state_.input;
     std::wstring display=text;
     auto font=SelectObject(dc,primary_);SIZE span{};
@@ -116,13 +131,13 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
     y+=height;
   }
   if(state_.count){
-    Fill(dc,{left+D(14),y+D(7),bounds.right-D(14),y+D(8)},p.line);
+    Fill(dc,{left+D(14),y+D(4),bounds.right-D(14),y+D(5)},p.line);
     auto page=L"第 "+std::to_wstring(state_.page+1)+L" 页";
-    Label(dc,page.c_str(),{left+D(15),y+D(10),left+D(85),bounds.bottom-D(4)},small_,p.muted);
+    Label(dc,page.c_str(),{left+D(15),y+D(6),left+D(85),bounds.bottom-D(3)},small_,p.muted);
     const bool select_again = (state_.ok & kSelectAgain) != 0;
     const auto hint = select_again ? L"候选已更新，请重新选择" :
         (!state_.last_page || state_.page) ? L"PgUp / PgDn 翻页" : L"空格确认 · 数字选词";
-    Label(dc,hint,{left+D(80),y+D(10),bounds.right-D(15),bounds.bottom-D(4)},
+    Label(dc,hint,{left+D(80),y+D(6),bounds.right-D(15),bounds.bottom-D(3)},
           small_,select_again ? p.accent : p.muted,DT_RIGHT);
   }else if(has_code_){
     const wchar_t* hint=L"暂无候选 · Enter 提交编码";
@@ -131,9 +146,21 @@ void CandidateView::Draw(HDC dc,RECT bounds,int hover){
     else if(state_.ok&kBrokerRecovering)hint=L"正在连接引擎 · Enter 上屏编码";
     Label(dc,hint,{left+D(15),y,bounds.right-D(15),bounds.bottom-D(6)},small_,p.muted);
   }else{
-    Label(dc,L"Ctrl+Space  中英切换",{left+D(15),top+D(44),bounds.right-D(15),top+D(68)},small_,p.muted);
-    Label(dc,L"Ctrl+Shift+F12  五笔 / 拼音",{left+D(15),top+D(67),bounds.right-D(15),bounds.bottom-D(9)},small_,p.muted);
+    Label(dc,L"Ctrl+Space  中英切换",{left+D(15),top+header+D(4),bounds.right-D(15),top+header+D(28)},small_,p.muted);
+    Label(dc,L"Ctrl+Shift+F12  五笔 / 拼音",{left+D(15),top+header+D(27),bounds.right-D(15),bounds.bottom-D(8)},small_,p.muted);
   }
+}
+std::wstring CandidateView::AccessibleText() const {
+  // Read by screen readers through the popup's name (a polite live region).
+  if(!has_code_)return std::wstring(L"言舟 ")+(ascii_?L"英文":L"中文")+L" "+ime::kSchemaLabels[schema_];
+  std::wstring text=L"编码 ";text+=state_.preedit[0]?state_.preedit:state_.input;
+  if(!state_.count)return text+L"，暂无候选";
+  for(uint32_t i=0;i<state_.count;++i){
+    text+=i==0?L"，":L"；";
+    text+=std::to_wstring((i+1)%10)+L" "+state_.candidates[i];
+    if(i==state_.highlighted)text+=L"（已选中）";
+  }
+  return text+L"，第 "+std::to_wstring(state_.page+1)+L" 页";
 }
 int CandidateView::HitTest(POINT point,RECT bounds) const {
   if(!PtInRect(&bounds,point))return -1;
@@ -146,6 +173,7 @@ int CandidateView::HitTest(POINT point,RECT bounds) const {
   return -1;
 }
 bool CandidateView::HitSchema(POINT point,RECT bounds) const {
-  return point.x>=bounds.right-D(122)&&point.x<bounds.right-D(48)&&point.y>=bounds.top+D(11)&&point.y<bounds.top+D(33);
+  const auto chip=SchemaChip(bounds);
+  return PtInRect(&chip,point)!=FALSE;
 }
 }

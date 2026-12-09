@@ -26,13 +26,30 @@ inline bool IsDark(Appearance appearance) {
   }
   return cache.dark;
 }
+// Windows high-contrast themes replace every brand colour with system colours.
+inline bool HighContrast() {
+  HIGHCONTRASTW value{sizeof(value)};
+  return SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(value),&value,0)&&(value.dwFlags&HCF_HIGHCONTRASTON);
+}
+// Windows "Text size" (Settings > Accessibility), 100–225 percent.
+inline int TextScalePercent() {
+  DWORD value=100,bytes=sizeof(value);
+  if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Accessibility",L"TextScaleFactor",RRF_RT_REG_DWORD,nullptr,&value,&bytes)!=ERROR_SUCCESS)return 100;
+  return std::clamp<int>(int(value),100,225);
+}
 struct Palette {
-  COLORREF background,border,text,muted,accent,selection,selection_text,badge_text,hover,line,chip;
+  COLORREF background,border,text,muted,accent,selection,selection_text,badge_text,hover,line,chip,error;
   static Palette Get(bool dark) {
+    if(HighContrast()){
+      const auto window=GetSysColor(COLOR_WINDOW),text=GetSysColor(COLOR_WINDOWTEXT);
+      const auto highlight=GetSysColor(COLOR_HIGHLIGHT),highlight_text=GetSysColor(COLOR_HIGHLIGHTTEXT);
+      return {window,text,text,GetSysColor(COLOR_GRAYTEXT),highlight,highlight,highlight_text,highlight_text,
+          window,text,window,text};
+    }
     if(dark) return {RGB(25,36,47),RGB(52,68,82),RGB(237,244,248),RGB(168,186,200),RGB(111,216,196),
-        RGB(29,67,65),RGB(225,250,243),RGB(13,44,41),RGB(33,48,61),RGB(46,61,75),RGB(34,49,63)};
+        RGB(29,67,65),RGB(225,250,243),RGB(13,44,41),RGB(33,48,61),RGB(46,61,75),RGB(34,49,63),RGB(255,158,158)};
     return {RGB(255,255,255),RGB(222,231,237),RGB(25,45,62),RGB(94,112,129),RGB(12,119,112),
-        RGB(230,246,240),RGB(12,76,68),RGB(255,255,255),RGB(241,247,248),RGB(232,238,242),RGB(241,246,248)};
+        RGB(230,246,240),RGB(12,76,68),RGB(255,255,255),RGB(241,247,248),RGB(232,238,242),RGB(241,246,248),RGB(190,38,38)};
   }
 };
 inline void Fill(HDC dc,RECT rect,COLORREF color) {
