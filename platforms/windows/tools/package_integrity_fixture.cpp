@@ -129,7 +129,13 @@ int wmain(int argc,wchar_t** argv){
     second.Release();Check(first.Acquire(user_lock)==0,"retry can reacquire after prior cleanup");first.Release();
     // Machine transaction marker: production path, administrators/SYSTEM only.
     const auto machine_lock=yanvy::MachineTransactionLockPath();
+#ifdef _WIN64
     Check(machine_lock.filename()==L"YANVY-Transaction.lock"&&machine_lock.parent_path()==yanvy::MachineStoreRoot().parent_path(),"machine marker is the shared Program Files transaction lock");
+#else
+    // FOLDERID_ProgramFilesX64 is unavailable to 32-bit processes: only the
+    // x64 setup and installer own the machine store, so x86 code has no marker.
+    Check(machine_lock.empty()&&yanvy::MachineStoreRoot().empty(),"32-bit components have no machine store or transaction marker");
+#endif
     const auto fresh=base/L"machine-lock"/L"fresh.lock";std::filesystem::create_directories(fresh.parent_path());
     {
       // The marker DACL leaves its creator only READ_CONTROL. Grant this user
