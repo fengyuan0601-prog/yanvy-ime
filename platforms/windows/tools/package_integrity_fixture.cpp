@@ -36,29 +36,41 @@ bool Junction(const std::filesystem::path& link,const std::filesystem::path& tar
   DWORD bytes=DWORD(offsetof(Buffer,paths)+(sub.size()+print.size()+2)*2),returned=0;data.length=WORD(bytes-8);
   const bool ok=DeviceIoControl(directory,FSCTL_SET_REPARSE_POINT,&data,bytes,nullptr,0,&returned,nullptr)!=FALSE;CloseHandle(directory);return ok;
 }
-// Starts this fixture again as a separate process. When the fixture itself
-// runs elevated the probe gets a restricted, medium-integrity token (the
-// Administrators group deny-only), i.e. what an ordinary user would hold.
+// Probes a lock from outside this fixture's own handle. Normally this starts
+// the fixture again as a separate process. For an "ordinary user" probe while
+// the fixture runs elevated (CI), the open is attempted in-process while
+// impersonating a restricted, medium-integrity copy of this token (the
+// Administrators group deny-only), i.e. what an ordinary user would hold. A
+// restricted child process cannot be used there: it may fail to initialise
+// before reaching the file at all, which would hide the real access result.
 DWORD ProbeTransaction(const std::wstring& mode,const std::filesystem::path& path,bool ordinary=false){
+  if(ordinary&&IsUserAnAdmin()){
+    if(mode!=L"--lock-probe")return ERROR_INVALID_PARAMETER;
+    HANDLE token=nullptr,restricted=nullptr,impersonation=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_DUPLICATE|TOKEN_QUERY|TOKEN_ADJUST_DEFAULT,&token))return GetLastError();
+    PSID admins=nullptr,medium=nullptr;ConvertStringSidToSidW(L"BA",&admins);ConvertStringSidToSidW(L"S-1-16-8192",&medium);
+    SID_AND_ATTRIBUTES disabled{admins,0};
+    BOOL ok=CreateRestrictedToken(token,DISABLE_MAX_PRIVILEGE,1,&disabled,0,nullptr,0,nullptr,&restricted);
+    DWORD error=ok?ERROR_SUCCESS:GetLastError();
+    if(ok){
+      TOKEN_MANDATORY_LABEL label{{medium,SE_GROUP_INTEGRITY}};
+      ok=SetTokenInformation(restricted,TokenIntegrityLevel,&label,sizeof(label)+GetLengthSid(medium));
+      if(ok)ok=DuplicateTokenEx(restricted,TOKEN_IMPERSONATE|TOKEN_QUERY,nullptr,SecurityImpersonation,TokenImpersonation,&impersonation);
+      if(!ok)error=GetLastError();
+    }
+    LocalFree(admins);LocalFree(medium);CloseHandle(token);if(restricted)CloseHandle(restricted);
+    if(!ok)return error;
+    if(!SetThreadToken(nullptr,impersonation)){error=GetLastError();CloseHandle(impersonation);return error;}
+    DWORD result=ERROR_SUCCESS;
+    {yanvy::FileLease lock;result=lock.Acquire(path);}
+    RevertToSelf();CloseHandle(impersonation);
+    return result;
+  }
   wchar_t self[32768]{};GetModuleFileNameW(nullptr,self,DWORD(std::size(self)));
   std::wstring command=L"\""+std::wstring(self)+L"\" "+mode+L" \""+path.wstring()+L"\"";
   STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION process{};
-  HANDLE token=nullptr,restricted=nullptr;
-  if(ordinary&&IsUserAnAdmin()){
-    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_DUPLICATE|TOKEN_QUERY|TOKEN_ASSIGN_PRIMARY|TOKEN_ADJUST_DEFAULT,&token))return GetLastError();
-    PSID admins=nullptr,medium=nullptr;ConvertStringSidToSidW(L"BA",&admins);ConvertStringSidToSidW(L"S-1-16-8192",&medium);
-    SID_AND_ATTRIBUTES disabled{admins,0};
-    const BOOL created=CreateRestrictedToken(token,DISABLE_MAX_PRIVILEGE,1,&disabled,0,nullptr,0,nullptr,&restricted);
-    TOKEN_MANDATORY_LABEL label{{medium,SE_GROUP_INTEGRITY}};
-    if(created)SetTokenInformation(restricted,TokenIntegrityLevel,&label,sizeof(label)+GetLengthSid(medium));
-    LocalFree(admins);LocalFree(medium);CloseHandle(token);
-    if(!created)return GetLastError();
-  }
-  const BOOL launched=restricted
-      ?CreateProcessAsUserW(restricted,self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process)
-      :CreateProcessW(self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process);
+  const BOOL launched=CreateProcessW(self,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process);
   const DWORD launch_error=GetLastError();
-  if(restricted)CloseHandle(restricted);
   if(!launched)return launch_error;
   CloseHandle(process.hThread);DWORD result=ERROR_TIMEOUT;
   if(WaitForSingleObject(process.hProcess,10000)==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&result);
@@ -155,12 +167,12 @@ int wmain(int argc,wchar_t** argv){
       Check(second_transaction==ERROR_BUSY||(!IsUserAnAdmin()&&second_transaction==ERROR_ACCESS_DENIED),"second transaction cannot take the held marker");
     }
     machine.Release();
-    Check(ProbeTransaction(L"--lock-probe",fresh,true)==ERROR_ACCESS_DENIED,"ordinary user cannot open or hold the released marker");
+    {const DWORD r=ProbeTransaction(L"--lock-probe",fresh,true);Check(r==ERROR_ACCESS_DENIED,("ordinary user cannot open or hold the released marker (got "+std::to_string(r)+")").c_str());}
     const auto legacy=base/L"machine-lock"/L"legacy.lock";Write(legacy,"");
-    Check(ProbeTransaction(L"--lock-probe",legacy,true)==0,"older inherited-ACL marker was openable by its user (precondition)");
+    {const DWORD r=ProbeTransaction(L"--lock-probe",legacy,true);Check(r==0,("older inherited-ACL marker was openable by its user (precondition, got "+std::to_string(r)+")").c_str());}
     Check(machine.AcquireProtected(legacy)==0&&ProtectedOnly(legacy),"existing marker DACL is repaired while held");
     machine.Release();
-    Check(ProbeTransaction(L"--lock-probe",legacy,true)==ERROR_ACCESS_DENIED,"ordinary user cannot hold the repaired marker");
+    {const DWORD r=ProbeTransaction(L"--lock-probe",legacy,true);Check(r==ERROR_ACCESS_DENIED,("ordinary user cannot hold the repaired marker (got "+std::to_string(r)+")").c_str());}
     Check(DeleteFileW(fresh.c_str())&&DeleteFileW(legacy.c_str()),"remove own marker evidence through the private parent");
     Check(yanvy::InstallationReferencesData(data,data)&&!yanvy::InstallationReferencesData(data,fallback),"committed installation blocks rollback only for referenced data");
     Check(yanvy::InspectPackageDestination(data,manifest,false)==yanvy::PackageDestination::rejected,"data payload never authorizes runtime reuse");
