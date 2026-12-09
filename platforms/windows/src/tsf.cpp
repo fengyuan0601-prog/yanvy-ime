@@ -463,6 +463,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     appearance_=yanvy::ReadAppearance(preferences);
     learning_enabled_ = GetPrivateProfileIntW(L"learning", L"enabled", 0,
         (preferences/L"settings.ini").c_str()) == 1;
+    learning_ordinary_fields_ = learning_enabled_ && yanvy::LearningInOrdinaryFields(preferences);
     auto preference=yanvy::ReadSchemaPreference(preferences);
     auto revision=yanvy::ReadInputRevision(preferences);
     last_pinyin_schema_=yanvy::ReadPinyinSchemaPreference(preferences);
@@ -677,7 +678,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
       auto edit = new(std::nothrow) EditSession(static_cast<ITfTextInputProcessorEx*>(this), context,
           edit_order_, [this,context,request,&handled,&wrote_commit,&broker_failed](TfEditCookie ec) mutable {
         uint16_t receipt = 0;
-        const auto scope = yanvy::ReadLearningScope(context, ec);
+        auto scope = yanvy::ReadLearningScope(context, ec);
 #ifdef YANVY_TSF_HOST_FIXTURE
         switch (scope) {
           case yanvy::LearningScope::Ordinary: InterlockedIncrement(&host_diagnostics.scope_ordinary); break;
@@ -685,6 +686,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
           case yanvy::LearningScope::Restricted: InterlockedIncrement(&host_diagnostics.scope_restricted); break;
         }
 #endif
+        // Opt-in: fields that declare no type (most Win32, Office and browser
+        // text boxes) learn too. Password and sensitive scopes stay Restricted.
+        if(scope==yanvy::LearningScope::Unavailable&&learning_ordinary_fields_)scope=yanvy::LearningScope::Ordinary;
         if(scope==yanvy::LearningScope::Unavailable)request.modifiers|=yanvy::kManualPhrasesAllowed;
         if (scope == yanvy::LearningScope::Ordinary) {
           if (!++next_receipt_) ++next_receipt_;
@@ -820,7 +824,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
   ULONGLONG preference_tick_=0;
   bool preference_checked_=false,preference_file_found_=false;
   uint16_t next_receipt_ = 0;
-  bool learning_enabled_ = false,recovering_=false;
+  bool learning_enabled_ = false,learning_ordinary_fields_=false,recovering_=false;
   ULONGLONG broker_start_=0;
   std::wstring recovery_code_;
   ULONGLONG recovery_started_=0;

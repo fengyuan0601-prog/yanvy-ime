@@ -133,6 +133,19 @@ int wmain(int argc,wchar_t** argv){
       engine.Clear();type("zhongguo");
       reply=engine.Key('?',yanvy::kLearningAllowed,++receipt);
       Check(reply.state.commit==u8"中国？"&&!reply.confirm_learning,"typed punctuation does not become part of a learned mapping");
+      engine.Clear();s=type("nihao");Check(s.candidates.size()&&s.candidates[0]==u8"您好","personal phrase leads before punctuation");
+      reply=engine.Key(',',yanvy::kLearningAllowed,++receipt);
+      Check(reply.state.commit==u8"您好，"&&reply.state.input.empty()&&!reply.confirm_learning,
+            "punctuation commits the highlighted personal phrase, not the fixed top candidate");
+      engine.Clear();type("nihao");press(0xff54);
+      reply=engine.Key('?',yanvy::kLearningAllowed,++receipt);
+      Check(reply.state.commit==u8"你好？","punctuation commits a highlighted fixed row");
+      engine.Clear();Check(data.Remember(0,"wqvb",u8"您好呀",true),"manual Wubi phrase for auto-commit");
+      engine.SelectSchema("wubi86");s=type("wqvb");Check(s.candidates.size()&&s.candidates[0]==u8"您好呀","manual Wubi phrase leads");
+      s=press('g');
+      Check(s.commit==u8"您好呀"&&s.input=="g","Wubi fifth key commits the highlighted personal phrase");
+      for(const auto& e:data.Entries())if(e.schema==0&&e.code=="wqvb"&&e.text==u8"您好呀")data.Remove(e);
+      engine.Clear();engine.SelectSchema("pinyin_simp");
       engine.Clear();type("wojintianyoukong");
       reply=engine.Key(' ',yanvy::kLearningAllowed,++receipt);
       Check(reply.confirm_learning,"staged repeat from ordinary editing");

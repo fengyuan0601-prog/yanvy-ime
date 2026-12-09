@@ -34,16 +34,19 @@ void CreatePhraseControls(){
   auto add=[&](const wchar_t* cls,const wchar_t* label,DWORD style,int id){
     auto result=Control(cls,label,style,id);learning_controls.push_back(result);return result;
   };
-  phrase_search=add(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP|WS_BORDER,PhraseSearch);
+  // Text boxes are borderless; their rounded frames are painted by the page
+  // (search) or the detail panel (code, text) so all fields share one style.
+  phrase_search=add(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,PhraseSearch);
   SendMessageW(phrase_search,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"搜索词句、编码或方案"));
   SendMessageW(phrase_search,EM_SETLIMITTEXT,160,0);
-  source_filter=add(L"COMBOBOX",L"词句来源",CBS_DROPDOWNLIST|WS_TABSTOP,PhraseFilter);
-  phrase_sort=add(L"COMBOBOX",L"词句排序",CBS_DROPDOWNLIST|WS_TABSTOP,PhraseSort);
+  constexpr DWORD combo=CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP|WS_VSCROLL;
+  source_filter=add(L"COMBOBOX",L"词句来源",combo,PhraseFilter);
+  phrase_sort=add(L"COMBOBOX",L"词句排序",combo,PhraseSort);
   for(auto name:{L"全部来源",L"手动添加",L"自动学习"})ComboAdd(source_filter,name);
   for(auto name:{L"按常用",L"按词句",L"按编码"})ComboAdd(phrase_sort,name);
   SendMessageW(source_filter,CB_SETCURSEL,0,0);SendMessageW(phrase_sort,CB_SETCURSEL,0,0);
   phrase_list=Control(WC_LISTVIEWW,L"我的本地词句",
-      LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|WS_CLIPSIBLINGS|WS_TABSTOP,PhraseList);
+      LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_SHAREIMAGELISTS|LVS_NOSORTHEADER|WS_CLIPSIBLINGS|WS_TABSTOP,PhraseList);
   ListView_SetExtendedListViewStyle(phrase_list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
   const wchar_t* names[]={L"词语 / 常用句",L"编码",L"输入方案",L"次数 / 来源"};
   for(int i=0;i<4;++i){
@@ -52,6 +55,11 @@ void CreatePhraseControls(){
   }
   SetWindowSubclass(phrase_list,[](HWND h,UINT m,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR context)->LRESULT{
     auto* view=reinterpret_cast<View*>(context);
+    if(m==WM_NOTIFY){
+      auto* notice=reinterpret_cast<NMHDR*>(l);
+      if(notice->hwndFrom==ListView_GetHeader(h)&&notice->code==NM_CUSTOMDRAW)
+        return view->DrawHeader(*reinterpret_cast<NMCUSTOMDRAW*>(l));
+    }
     auto result=DefSubclassProc(h,m,w,l);
     if(m==WM_VSCROLL||m==WM_MOUSEWHEEL||m==WM_KEYDOWN||m==LVM_SCROLL||m==LVM_ENSUREVISIBLE)
       PostMessageW(view->window,WM_APP+18,0,0);
@@ -62,12 +70,12 @@ void CreatePhraseControls(){
     auto h=Control(cls,label,style,id);detail_controls.push_back(h);return h;
   };
   scheme_name=field(L"STATIC",L"输入方案",SS_LEFT|SS_CENTERIMAGE,PhraseSchemaLabel);
-  edit_schema=field(L"COMBOBOX",L"输入方案",CBS_DROPDOWNLIST|WS_TABSTOP,PhraseSchema);
+  edit_schema=field(L"COMBOBOX",L"输入方案",combo,PhraseSchema);
   for(auto name:ime::kSchemaLabels)ComboAdd(edit_schema,name);
   code_name=field(L"STATIC",L"触发编码",SS_LEFT|SS_CENTERIMAGE,PhraseCodeLabel);
-  edit_code=field(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP|WS_BORDER,PhraseCode);
+  edit_code=field(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,PhraseCode);
   text_name=field(L"STATIC",L"词句",SS_LEFT|SS_CENTERIMAGE,PhraseTextLabel);
-  edit_text=field(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP|WS_BORDER,PhraseText);
+  edit_text=field(L"EDIT",L"",ES_AUTOHSCROLL|WS_TABSTOP,PhraseText);
   SendMessageW(edit_code,EM_SETLIMITTEXT,160,0);SendMessageW(edit_text,EM_SETLIMITTEXT,80,0);
   ImmAssociateContextEx(edit_code,nullptr,0);
   edit_feedback=field(L"STATIC",L"",SS_LEFT|SS_CENTERIMAGE,PhraseFeedback);
@@ -106,6 +114,7 @@ void StackRows(int top,int selection){
   ListView_SetItemCountEx(phrase_list,int(matches.size())+(detail_index>=0?DetailRows:0),
       LVSICF_NOINVALIDATEALL|LVSICF_NOSCROLL);
   const int total=ListView_GetItemCount(phrase_list);
+  FitLastColumn();
   if(total){
     top=std::clamp(top,0,total-1);
     RECT row{};
@@ -186,6 +195,7 @@ void DetailMode(bool edit){
   EnableWindow(edit_schema,edit);EnableWindow(edit_code,edit);EnableWindow(edit_text,edit);
   BlockFilters(edit);
   SetWindowTextW(edit_feedback,edit?(expanded->manual?L"修改内容或编码后保存":L"编辑后仍归为自动学习"):L"词句已加密保存在本机");
+  InvalidateRect(phrase_canvas,nullptr,FALSE);
   if(edit){SetFocus(edit_text);SendMessageW(edit_text,EM_SETSEL,0,-1);}
 }
 void LoadDetailValues(){
@@ -247,12 +257,81 @@ void PlaceDetail(){
   put(phrase_canvas,0,0,width,160);
   // Native dialog Tab order follows sibling Z order. Raise the controls in
   // reverse reading order so their labels and keyboard traversal stay aligned.
-  put(edit_action,width-D(108),104,width-D(16),140);
-  put(edit_cancel,width-D(206),104,width-D(118),140);
-  put(edit_feedback,D(16),99,width-D(222),151);
-  put(edit_text,D(96),52,width-D(16),80);put(text_name,D(16),52,D(94),80);
-  put(edit_code,D(384),8,width-D(16),36);put(code_name,D(304),8,D(380),36);
-  put(edit_schema,D(96),8,D(285),190);put(scheme_name,D(16),8,D(94),36);
+  // Text boxes sit inside the rounded frames DrawDetailFrames paints.
+  put(edit_action,width-D(108),108,width-D(16),140);
+  put(edit_cancel,width-D(204),108,width-D(116),140);
+  put(edit_feedback,D(16),104,width-D(216),144);
+  put(edit_text,D(106),58,width-D(26),78);put(text_name,D(16),52,D(88),84);
+  put(edit_code,D(394),14,width-D(26),34);put(code_name,D(304),8,D(376),40);
+  put(edit_schema,D(96),8,D(284),190);put(scheme_name,D(16),8,D(88),40);
+}
+void DrawDetailFrames(HDC dc,const RECT& canvas,const Palette& p){
+  auto frame=[&](HWND edit,RECT r){
+    const bool enabled=IsWindowEnabled(edit)!=FALSE,focus=GetFocus()==edit;
+    Rounded(dc,r,D(6),p.background,focus?p.accent:enabled?p.border:p.line);
+  };
+  frame(edit_code,{D(384),D(8),canvas.right-D(16),D(40)});
+  frame(edit_text,{D(96),D(52),canvas.right-D(16),D(84)});
+}
+// The last column fills the client width (which excludes a visible scroll
+// bar), so a selected row's highlight reaches the right edge.
+void FitLastColumn(){
+  // The scroll bar may not be shown yet right after the item count changes,
+  // so reserve its width from the row count instead of the client rect.
+  RECT bounds{};GetWindowRect(phrase_list,&bounds);
+  const bool scrolls=ListView_GetItemCount(phrase_list)>ListView_GetCountPerPage(phrase_list);
+  const int width=int(bounds.right-bounds.left)-(scrolls?GetSystemMetricsForDpi(SM_CXVSCROLL,dpi):0);
+  int used=0;for(int i=0;i<3;++i)used+=ListView_GetColumnWidth(phrase_list,i);
+  ListView_SetColumnWidth(phrase_list,3,std::max(int(D(72)),width-used));
+}
+RECT SearchFrame()const{return R(212,164,520,196);}
+LRESULT DrawHeader(NMCUSTOMDRAW& draw){
+  if(draw.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
+  const auto p=Palette::Get(Dark());
+  if(draw.dwDrawStage==CDDS_ITEMPREPAINT){
+    Fill(draw.hdc,draw.rc,p.background);
+    wchar_t text[64]{};HDITEMW item{};item.mask=HDI_TEXT;item.pszText=text;item.cchTextMax=int(std::size(text));
+    Header_GetItem(draw.hdr.hwndFrom,int(draw.dwItemSpec),&item);
+    RECT label=draw.rc;label.left+=D(8);label.right-=D(8);Label(draw.hdc,text,label,caption,p.muted);
+    return CDRF_SKIPDEFAULT;
+  }
+  if(draw.dwDrawStage==CDDS_POSTPAINT){
+    RECT r{};GetClientRect(draw.hdr.hwndFrom,&r);r.top=r.bottom-1;Fill(draw.hdc,r,p.line);
+  }
+  return CDRF_DODEFAULT;
+}
+LRESULT DrawRow(NMLVCUSTOMDRAW& draw){
+  const auto p=Palette::Get(Dark());
+  switch(draw.nmcd.dwDrawStage){
+    case CDDS_PREPAINT:return CDRF_NOTIFYITEMDRAW|CDRF_NOTIFYPOSTPAINT;
+    case CDDS_ITEMPREPAINT:{
+      const int item=int(draw.nmcd.dwItemSpec);
+      const bool selected=(ListView_GetItemState(phrase_list,item,LVIS_SELECTED)&LVIS_SELECTED)!=0;
+      // Draw the brand selection instead of the system grey highlight.
+      draw.nmcd.uItemState&=~(CDIS_SELECTED|CDIS_FOCUS|CDIS_HOT);
+      draw.clrTextBk=selected?p.selection:p.background;
+      draw.clrText=selected?p.selection_text:p.text;
+      return CDRF_NEWFONT|CDRF_NOTIFYPOSTPAINT;
+    }
+    case CDDS_ITEMPOSTPAINT:{
+      const int item=int(draw.nmcd.dwItemSpec);
+      if((ListView_GetItemState(phrase_list,item,LVIS_SELECTED)&LVIS_SELECTED)&&GetFocus()==phrase_list){
+        RECT r{};ListView_GetItemRect(phrase_list,item,&r,LVIR_BOUNDS);r.right=r.left+D(3);Fill(draw.nmcd.hdc,r,p.accent);
+      }
+      return CDRF_DODEFAULT;
+    }
+    case CDDS_POSTPAINT:{
+      // Empty space below the last row: hide the theme's column dividers.
+      RECT client{},head{},last{};GetClientRect(phrase_list,&client);
+      if(auto header=ListView_GetHeader(phrase_list))GetWindowRect(header,&head),MapWindowPoints(nullptr,phrase_list,reinterpret_cast<POINT*>(&head),2);
+      int top=head.bottom;
+      const int count=ListView_GetItemCount(phrase_list);
+      if(count&&ListView_GetItemRect(phrase_list,count-1,&last,LVIR_BOUNDS))top=std::max(top,int(last.bottom));
+      if(top<client.bottom)Fill(draw.nmcd.hdc,{0,top,client.right,client.bottom},p.background);
+      return CDRF_DODEFAULT;
+    }
+  }
+  return CDRF_DODEFAULT;
 }
 void SavePhrase(){
   if(!expanded||!editing||saving_phrase)return;
@@ -292,6 +371,10 @@ LRESULT PhraseNotice(NMHDR* h){
     }
   }else if(h->code==NM_CLICK){
     OpenDetail(reinterpret_cast<NMITEMACTIVATE*>(h)->iItem,false);
+  }else if(h->code==NM_CUSTOMDRAW){
+    return DrawRow(*reinterpret_cast<NMLVCUSTOMDRAW*>(h));
+  }else if(h->code==NM_SETFOCUS||h->code==NM_KILLFOCUS){
+    InvalidateRect(phrase_list,nullptr,FALSE);
   }else if(h->code==LVN_ITEMCHANGED){
     EnableWindow(GetDlgItem(window,DeletePhrase),SelectedPhrase()&&!editing);
   }

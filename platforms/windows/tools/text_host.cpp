@@ -162,6 +162,7 @@ class LocalTip {
 LocalTip* local_state=nullptr;
 bool self_test=false;
 int self_test_result=6;
+int scope_test=0;  // 0 = daily sequence; 1 = ordinary-field learning on; -1 = off
 
 std::wstring EditorText() {
   wchar_t text[257]{};
@@ -190,7 +191,7 @@ void CheckDailyInput(HWND window) {
   auto stroke = [&](UINT key, bool ctrl=false, bool shift=false) {
     const bool handled = local_state->Stroke(key,ctrl,shift);
     pump();
-    if(require_edited_phrase){
+    if(require_edited_phrase||scope_test){
       // Exercise the ordinary edit-session idle boundary between key strokes.
       Sleep(25);
       pump();
@@ -201,6 +202,40 @@ void CheckDailyInput(HWND window) {
   bool open=false;
   const bool focus = GetFocus() == editor;
   bool ok = check(focus, "native RichEdit focused");
+  if (scope_test != 0) {
+    // RichEdit here declares no input type, like most Win32, Office and
+    // browser fields. Seeded data: manual nihao=会议纪要已整理,
+    // automatic shijian=会议时间待确认.
+    const bool everywhere = scope_test > 0;
+    // Let the TIP finish connecting to the isolated broker before typing.
+    for (int i=0; i<200 && !local_state->Counts().document_focus; ++i) { Sleep(25); pump(); }
+    ok &= check(local_state->Counts().document_focus > 0, "TSF document focus reached the TIP");
+    if (focus) {
+      if (SUCCEEDED(local_state->Mode(open)) && !open) stroke(VK_SPACE,true);
+      ok &= check(SUCCEEDED(local_state->Mode(open)) && open, "Chinese mode selected through real TSF");
+      text(L"SHIJIAN");
+      ok &= check(stroke(VK_SPACE), "space commits in an undeclared field");
+      const auto learned = EditorText();
+      ok &= check(everywhere ? learned==L"会议时间待确认" : (!learned.empty() && learned!=L"会议时间待确认"),
+                  everywhere ? "ordinary-field switch on: automatic phrase offered in undeclared field"
+                             : "ordinary-field switch off: automatic phrase withheld in undeclared field");
+      auto narrow = [](const std::wstring& w) {
+        std::string s(w.size()*4,'\0');
+        s.resize(WideCharToMultiByte(CP_UTF8,0,w.c_str(),int(w.size()),s.data(),int(s.size()),nullptr,nullptr));
+        return s;
+      };
+      report << "INFO synthetic commit=" << narrow(learned) << '\n';
+      ok &= check(local_state->Counts().scope_unavailable > 0, "field reported no declared input type");
+      text(L"NIHAO");
+      ok &= check(stroke(VK_OEM_COMMA) && EditorText()==learned+L"会议纪要已整理，",
+                  "comma commits the highlighted manual phrase plus Chinese comma");
+      report << "INFO synthetic text=" << narrow(EditorText()) << '\n';
+    }
+    report << (ok ? "RESULT PASS" : "RESULT FAIL") << '\n';
+    self_test_result = ok ? 0 : 6;
+    SetWindowTextW(window,L"YANVY 原生输入验收结果 · 合成文本专用");
+    return;
+  }
   if(require_edited_phrase)ok &= check(declared_scope,"explicit text scope applied to RichEdit");
   if (focus) {
     if (SUCCEEDED(local_state->Mode(open)) && !open) stroke(VK_SPACE,true);
@@ -329,13 +364,16 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     else if(flag==L"--user-root"&&user_root.empty())user_root=args[i+1];
     else if(flag==L"--self-test"&&std::wstring(args[i+1])==L"1")self_test=true;
     else if(flag==L"--edited-phrase"&&std::wstring(args[i+1])==L"1")require_edited_phrase=true;
+    else if(flag==L"--scope-learning"&&!scope_test&&(std::wstring(args[i+1])==L"on"||std::wstring(args[i+1])==L"off"))
+      scope_test=std::wstring(args[i+1])==L"on"?1:-1;
     else {valid=false;break;}
   }
   LocalFree(args);
   if(!valid||!output.is_absolute()||output.lexically_normal()!=output||output.filename().empty())return 2;
   if(local_tip.empty()!=user_root.empty()||local_tip.empty()!=name_space.empty())return 2;
   if(self_test&&(local_tip.empty()||std::filesystem::exists(output)))return 2;
-  if(require_edited_phrase&&!self_test)return 2;
+  if((require_edited_phrase||scope_test)&&!self_test)return 2;
+  if(require_edited_phrase&&scope_test)return 2;
   if(FAILED(OleInitialize(nullptr)))return 3;
   int result=5;
   {
@@ -366,7 +404,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
   result=5;
   if(window) {
     ShowWindow(window,show);UpdateWindow(window);
-    if(require_edited_phrase)SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
+    if(require_edited_phrase||scope_test)SetWindowPos(window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE);
     SetFocus(editor);
     if(self_test)PostMessageW(window,self_test_message,0,0);
     MSG message{};

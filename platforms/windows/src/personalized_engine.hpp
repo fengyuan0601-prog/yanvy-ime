@@ -213,6 +213,16 @@ class PersonalizedEngine {
       else if (Navigate(key, modifiers)) return Handled();
     }
 
+    // Rime commits its own highlighted candidate when another key ends the
+    // composition (punctuation, Wubi's fifth key). Commit the row the user
+    // actually sees highlighted instead.
+    std::string shown, fixed;
+    if (!select && HasOverlay()) {
+      shown = choices_[PageStart()+highlight_].text;
+      if (raw_.highlighted >= 0 && size_t(raw_.highlighted) < raw_.candidates.size())
+        fixed = raw_.candidates[size_t(raw_.highlighted)];
+    }
+
     if (select) {
       if (key < 0 || size_t(key) >= raw_.candidates.size()) return Handled();
       raw_ = engine_.SelectCandidateOnPage(size_t(key));
@@ -225,6 +235,15 @@ class PersonalizedEngine {
         finalize_wubi=std::none_of(entries.begin(),entries.end(),[&](const auto& entry){return automatic||entry.manual;});
       }
       raw_ = engine_.Key(key, int(modifiers),finalize_wubi);
+      if (!shown.empty() && !fixed.empty() && shown != fixed &&
+          raw_.commit.compare(0, fixed.size(), fixed) == 0 &&
+          raw_.input.compare(0, code.size(), code) != 0) {
+        const auto tail = raw_.commit.substr(fixed.size());
+        // Only a fully consumed composition is remapped; leftover code means
+        // Rime confirmed a partial candidate instead.
+        if (std::none_of(tail.begin(), tail.end(), [](char c){ return c >= 'a' && c <= 'z'; }))
+          raw_.commit = shown + tail;
+      }
     }
     return Finish(code,preedit,cursor,was_at_end,personal,automatic,receipt,revision,select?0:key);
   }

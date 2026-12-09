@@ -17,13 +17,13 @@
 namespace yanvy {
 namespace {
 enum {NavInput=101,NavAppearance,NavLearning,NavAbout,SaveButton,ResetButton,HelpButton,FontBox=112,ThemeBox,
-  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases,
+  LearningToggle=130,PhraseList,AddPhrase,DeletePhrase,ClearPhrases,OpenLearningFolder,RefreshPhrases,LearningFields,
   PhraseSearch=150,PhraseFilter,PhraseSort,PhrasePanel,PhraseSchemaLabel,PhraseSchema,PhraseCodeLabel,
   PhraseCode,PhraseTextLabel,PhraseText,PhraseFeedback,PhraseCancel,PhraseAction};
 struct Preferences {
   Appearance display;uint32_t schema=1,pinyin=1,double_schema=2;
-  bool learning=false;
-  bool Equals(const Preferences& other)const{return display.font_size==other.display.font_size&&display.theme==other.display.theme&&schema==other.schema&&pinyin==other.pinyin&&double_schema==other.double_schema&&learning==other.learning;}
+  bool learning=false,ordinary_fields=false;
+  bool Equals(const Preferences& other)const{return display.font_size==other.display.font_size&&display.theme==other.display.theme&&schema==other.schema&&pinyin==other.pinyin&&double_schema==other.double_schema&&learning==other.learning&&ordinary_fields==other.ordinary_fields;}
 };
 enum class LearningWrite { preserve, change, only, reset, invalidate };
 bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,bool apply_input=false,
@@ -38,7 +38,8 @@ bool SavePreferences(const std::filesystem::path& ini,const Preferences& value,b
   bool ok=learning_only||(WritePrivateProfileStringW(L"display",L"font_size",size.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"display",L"theme",theme.c_str(),temporary.c_str())&&
       WritePrivateProfileStringW(L"input",L"schema",schema.c_str(),temporary.c_str())&&
-      WritePrivateProfileStringW(L"input",L"pinyin_schema",pinyin.c_str(),temporary.c_str())&&WritePrivateProfileStringW(L"input",L"double_schema",double_schema.c_str(),temporary.c_str()));
+      WritePrivateProfileStringW(L"input",L"pinyin_schema",pinyin.c_str(),temporary.c_str())&&WritePrivateProfileStringW(L"input",L"double_schema",double_schema.c_str(),temporary.c_str())&&
+      WritePrivateProfileStringW(L"learning",L"ordinary_fields",value.ordinary_fields?L"1":L"0",temporary.c_str()));
   if(ok&&write_learning)ok=WritePrivateProfileStringW(L"learning",L"enabled",value.learning?L"1":L"0",temporary.c_str())!=FALSE;
   const bool learning_changed=learning==LearningWrite::invalidate||learning==LearningWrite::reset||
       (write_learning&&LearningEnabled(ini.parent_path())!=value.learning);
@@ -70,7 +71,7 @@ int ApplyInputScheme(const std::filesystem::path& install,const std::filesystem:
   if(!EnsureUserSettings(install,user))return ERROR_ACCESS_DENIED;
   Preferences value;value.display=ReadAppearance(user);value.schema=schema;
   value.pinyin=ReadPinyinSchemaPreference(user);value.double_schema=ReadDoubleSchemaPreference(user);
-  value.learning=LearningEnabled(user);
+  value.learning=LearningEnabled(user);value.ordinary_fields=LearningInOrdinaryFields(user);
   if(schema){value.pinyin=schema;if(schema>=2)value.double_schema=schema;}
   return SavePreferences(user/L"settings.ini",value,true,LearningWrite::preserve)?ERROR_SUCCESS:ERROR_WRITE_FAULT;
 }
@@ -176,6 +177,12 @@ int PreferencesFixture(const std::filesystem::path& directory){
   value.learning=true;if(!SavePreferences(ini,value)||!LearningEnabled(directory))return 16;
   auto learning_revision=LearningRevision(directory);if(learning_revision.empty())return 17;
   if(ApplyInputScheme(directory,directory,2)!=0||!LearningEnabled(directory))return 18;
+  // The opt-in learning scope persists and survives the installer's scheme write.
+  if(LearningInOrdinaryFields(directory))return 40;
+  value.ordinary_fields=true;value.schema=2;value.pinyin=2;
+  if(!SavePreferences(ini,value,false,LearningWrite::preserve)||!LearningInOrdinaryFields(directory)||
+      ApplyInputScheme(directory,directory,2)!=0||!LearningInOrdinaryFields(directory))return 41;
+  value.ordinary_fields=false;
   value.learning=false;if(!SavePreferences(ini,value,false,LearningWrite::only)||LearningEnabled(directory)||
       LearningRevision(directory)==learning_revision||ReadSchemaPreference(directory)!=2)return 19;
   value.learning=true;if(!SavePreferences(ini,value,true,LearningWrite::preserve)||LearningEnabled(directory))return 20;

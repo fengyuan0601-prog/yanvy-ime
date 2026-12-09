@@ -67,6 +67,11 @@ inline bool CanCreateUserData(std::filesystem::path path) {
   if(directory==INVALID_HANDLE_VALUE)return false;
   CloseHandle(directory);return true;
 }
+// Off by default. When on, text fields that declare no input type learn like
+// declared prose fields. Password and other sensitive scopes are never affected.
+inline bool LearningInOrdinaryFields(const std::filesystem::path& root) {
+  return GetPrivateProfileIntW(L"learning",L"ordinary_fields",0,(root/L"settings.ini").c_str())==1;
+}
 inline std::filesystem::path InstalledDataRoot(const std::filesystem::path& runtime) {
   wchar_t value[32768]{};
   GetPrivateProfileStringW(L"paths",L"data_root",L"",value,DWORD(std::size(value)),(runtime/L"installation.ini").c_str());

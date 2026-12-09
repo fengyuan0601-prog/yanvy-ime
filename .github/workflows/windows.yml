@@ -261,7 +261,9 @@ jobs:
       fail-fast: false
       matrix:
         scenario: [fresh, upgrade, upgrade-previous-stable, upgrade-preview]
-    runs-on: windows-2022
+        # Server 2025 shares the Windows 11 24H2 code base; 2022 covers older TSF hosts.
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -285,6 +287,6 @@ jobs:
           ./tests/test_installed_release.ps1 -Installer $package[0].FullName -Report build/windows-install-verification.json -Upgrade:($env:YANVY_TEST_SCENARIO -ne 'fresh') -UpgradeVersion $prior
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-install-verification-${{ matrix.scenario }}
+          name: windows-install-verification-${{ matrix.os }}-${{ matrix.scenario }}
           path: build/windows-install-verification.json
           if-no-files-found: error
