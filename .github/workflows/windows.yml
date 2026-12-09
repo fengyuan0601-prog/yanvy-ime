@@ -243,6 +243,16 @@ jobs:
           name: windows-release-installer
           path: build/windows/release-delivery/
           if-no-files-found: error
+      - name: Upload the NSIS toolchain used for this package
+        # windows-2025 images ship without NSIS; the installed-release data
+        # payload test reuses the exact compiler that built the installer.
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nsis-toolchain
+          path: C:\Program Files (x86)\NSIS\
+          if-no-files-found: error
+          retention-days: 3
       - name: Package matching corresponding source and checksums
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         shell: pwsh
@@ -285,6 +295,18 @@ jobs:
         with:
           name: windows-release-installer
           path: build/release-delivery
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nsis-toolchain
+          path: build/nsis-toolchain
+      - name: Provide the packaging NSIS where the image has none
+        shell: pwsh
+        run: |
+          $target = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+          if (Test-Path -LiteralPath (Join-Path $target 'makensis.exe')) { "Runner NSIS present: $target"; exit 0 }
+          Copy-Item -Path build/nsis-toolchain -Destination $target -Recurse
+          if (-not (Test-Path -LiteralPath (Join-Path $target 'makensis.exe'))) { throw 'NSIS toolchain copy failed' }
+          & (Join-Path $target 'makensis.exe') /VERSION
       - name: Exercise the packaged machine and user installer phases
         shell: pwsh
         env:
