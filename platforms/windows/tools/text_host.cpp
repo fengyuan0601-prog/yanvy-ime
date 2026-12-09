@@ -85,8 +85,10 @@ class LocalTip {
     // A shifted number-row symbol the TIP leaves to the host (@ # % & *).
     if (!eaten && !ctrl && shift && vk >= '0' && vk <= '9' && GetFocus() == editor) {
       WCHAR typed[4]{};
+      // Queue it, as TranslateMessage does: the character must follow any
+      // document write RichEdit deferred during the key dispatch.
       if (ToUnicodeEx(vk, UINT(scan >> 16), state, typed, 4, 4, GetKeyboardLayout(0)) == 1)
-        SendMessageW(editor, WM_CHAR, typed[0], scan|1);
+        PostMessageW(editor, WM_CHAR, typed[0], scan|1);
     }
     state[vk] = 0;
     SetKeyboardState(state);
@@ -277,13 +279,16 @@ void CheckDailyInput(HWND window) {
     const bool chose_first = stroke(VK_SPACE);
     const auto first = EditorText();
     const auto counts = local_state->Counts();
-    // The test data has an encrypted first candidate for the same code.
-    // Unattested host fields must still receive the complete built-in phrase.
+    // Seeded data: manual nihao=会议纪要已整理. A field with no declared type
+    // still shows manual phrases (never automatic ones); restricted or
+    // deferred fields get only the built-in phrase.
     const bool fallback = counts.scope_unavailable || counts.scope_restricted || counts.scope_deferred;
+    const bool manual_allowed = counts.scope_unavailable && !counts.scope_restricted && !counts.scope_deferred;
     ok &= check(chose_first && (require_edited_phrase ? first==L"您好" :
-                    fallback ? first==L"你好" : counts.scope_ordinary && first==L"您好"),
+                    fallback ? first==(manual_allowed ? L"会议纪要已整理" : L"你好")
+                             : counts.scope_ordinary && first==L"您好"),
                 require_edited_phrase ? "edited personal phrase commits in RichEdit" :
-                fallback ? "unknown scope commits the built-in phrase without personal candidates"
+                fallback ? "unknown scope offers manual phrases only (automatic phrases withheld)"
                          : "verified scope commits the stored personal phrase");
     stroke(VK_SPACE,true);
     ok &= check(SUCCEEDED(local_state->Mode(open)) && !open, "Ctrl+Space selects English");
