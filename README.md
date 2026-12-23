@@ -1,5 +1,7 @@
 # 言舟 · YANVY
 
+[官方产品页 / Official website](https://ideorin.com/software/yanvy/) · [使用教程：修正一个经常打错的常用词](https://ideorin.com/help/yanvy/)
+
 **免费、开源、离线优先的五笔与拼音输入法。**
 
 <img src="assets/brand/yanvy-icon-256.png" alt="YANVY 图标" width="128" height="128">
